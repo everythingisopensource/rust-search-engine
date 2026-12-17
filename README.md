@@ -75,7 +75,7 @@ curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20performance&page=1&per_pag
 
 ```text
 src/                  Rust HTTP server, crawler, query parser, inverted index, and ranking
-web/index.html        Search interface
+web/                  Search interface (HTML, CSS, and API-connected JavaScript)
 crawler/seeds.txt     Initial URLs; edit to choose crawl sources
 data/crawled/         Persistent pages fetched by the crawler (local, not committed)
 docs/architecture.md  Research notes, design decisions, and sources

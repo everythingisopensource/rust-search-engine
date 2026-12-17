@@ -3,291 +3,200 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="A small, self-hosted search engine with a responsible, seed-based crawler.">
-    <meta name="theme-color" content="#ffffff">
+    <meta name="description" content="A private, self-hosted search index built from the sites you choose.">
+    <meta name="theme-color" content="#f5f7f4">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <title>Search</title>
-    <style>
-      :root {
-        color-scheme: light;
-        font-family: Arial, Helvetica, sans-serif;
-        color: #202124;
-        background: #fff;
-        font-synthesis: none;
-        text-rendering: optimizeLegibility;
-      }
-      * { box-sizing: border-box; }
-      body { margin: 0; min-height: 100vh; }
-      button, input { font: inherit; }
-      .topbar { height: 66px; padding: 0 28px; display: flex; align-items: center; justify-content: space-between; }
-      .brand { display: inline-flex; align-items: center; gap: 10px; color: #202124; text-decoration: none; font-size: 1.05rem; font-weight: 650; letter-spacing: -.03em; }
-      .brand-mark { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; color: white; background: #4285f4; font-weight: 700; }
-      .top-actions { display: flex; align-items: center; gap: 18px; color: #5f6368; font-size: .9rem; }
-      .doc-count { white-space: nowrap; }
-      .crawl-button { border: 0; border-radius: 7px; padding: 10px 15px; color: #fff; background: #1a73e8; font-weight: 600; cursor: pointer; }
-      .crawl-button:hover { background: #1765cc; box-shadow: 0 1px 3px #0003; }
-      .crawl-button:disabled { opacity: .65; cursor: progress; }
-      main { min-height: calc(100vh - 130px); }
-      .hero { display: flex; flex-direction: column; align-items: center; padding: clamp(75px, 17vh, 156px) 20px 34px; transition: padding .2s ease; }
-      .hero-title { margin: 0 0 7px; font-size: clamp(2.7rem, 8vw, 4.7rem); font-weight: 500; letter-spacing: -.075em; color: #4285f4; }
-      .hero-subtitle { margin: 0 0 28px; color: #5f6368; font-size: .97rem; }
-      .search-form { width: min(584px, 100%); height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 15px; border: 1px solid #dfe1e5; border-radius: 26px; background: #fff; box-shadow: 0 1px 5px #20212420; }
-      .search-form:hover, .search-form:focus-within { border-color: transparent; box-shadow: 0 1px 6px #20212440; }
-      .search-icon { width: 19px; height: 19px; flex: none; color: #9aa0a6; }
-      .query { width: 100%; min-width: 0; border: 0; outline: 0; color: #202124; background: transparent; font-size: 1rem; }
-      .search-button { border: 0; border-radius: 5px; padding: 10px 17px; margin-top: 21px; color: #3c4043; background: #f8f9fa; cursor: pointer; }
-      .search-button:hover { box-shadow: 0 1px 1px #0001; outline: 1px solid #dadce0; }
-      .crawl-warning { width: min(690px, 100%); margin-top: 25px; padding: 13px 15px; border: 1px solid #f1d89c; border-radius: 9px; color: #6b5422; background: #fff9e8; font-size: .84rem; line-height: 1.55; }
-      .crawl-warning strong { color: #574315; }
-      .crawl-status { width: min(690px, 100%); margin-top: 12px; color: #5f6368; font-size: .9rem; line-height: 1.5; text-align: center; }
-      .results-area { display: none; width: min(690px, calc(100% - 32px)); margin: 0 auto; padding: 8px 0 58px; }
-      .has-results .hero { align-items: flex-start; padding: 8px max(16px, calc((100% - 690px) / 2)) 15px; }
-      .has-results .hero-title, .has-results .hero-subtitle, .has-results .search-button { display: none; }
-      .has-results .search-form { width: min(690px, calc(100vw - 32px)); }
-      .has-results .crawl-warning { margin-top: 14px; }
-      .has-results .crawl-status { text-align: left; }
-      .has-results .results-area { display: block; }
-      .results-meta { min-height: 34px; color: #70757a; font-size: .83rem; }
-      .result { margin: 0 0 25px; overflow-wrap: anywhere; }
-      .result-source { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; color: #5f6368; font-size: .82rem; }
-      .source-mark { width: 20px; height: 20px; display: grid; place-items: center; flex: none; border: 1px solid #dadce0; border-radius: 50%; color: #5f6368; font-size: .68rem; }
-      .result-title { margin: 0 0 3px; font-size: 1.25rem; font-weight: 400; line-height: 1.35; }
-      .result-title a { color: #1a0dab; text-decoration: none; }
-      .result-title a:hover { text-decoration: underline; }
-      .result-url { color: #188038; font-size: .85rem; }
-      .result-excerpt { margin: 5px 0 0; color: #4d5156; font-size: .9rem; line-height: 1.55; }
-      .result-category { margin-top: 7px; color: #70757a; font-size: .78rem; }
-      .empty-state { padding: 15px 0 34px; color: #5f6368; line-height: 1.55; }
-      .pagination { display: flex; align-items: center; justify-content: space-between; padding: 15px 0; }
-      .pagination button { border: 1px solid #dadce0; border-radius: 5px; padding: 9px 14px; color: #3c4043; background: #fff; cursor: pointer; }
-      .pagination button:disabled { opacity: .45; cursor: default; }
-      .crawl-details { margin: 10px auto 0; color: #6b5422; font-size: .82rem; }
-      footer { min-height: 64px; display: flex; align-items: center; justify-content: center; border-top: 1px solid #f1f3f4; padding: 16px; color: #70757a; font-size: .8rem; text-align: center; }
-      footer a { margin-left: 5px; color: #5f6368; }
-      @media (max-width: 560px) {
-        .topbar { height: 58px; padding: 0 14px; }
-        .top-actions { gap: 9px; font-size: .78rem; }
-        .crawl-button { padding: 9px 11px; }
-        .hero { padding-top: 108px; }
-        .has-results .hero { padding-top: 8px; }
-        .results-area { width: calc(100% - 36px); }
-      }
-    </style>
+    <link rel="stylesheet" href="/app.css">
+    <title>Fieldwork — Search your web</title>
+    <script src="/app.js" defer></script>
   </head>
   <body>
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Search home">
-        <span class="brand-mark" aria-hidden="true">S</span>
-        <span>Search</span>
+      <a class="brand" href="/" aria-label="Fieldwork home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M7 23.5 13.4 8l5.2 12.2 3-7.1 3.4 10.4" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="brand-name">fieldwork<span>.</span></span>
       </a>
-      <div class="top-actions">
-        <span class="doc-count" id="doc-count">0 indexed pages</span>
-        <button class="crawl-button" id="crawl" type="button">Crawl seed sites</button>
+
+      <div class="topbar-center">
+        <span class="status-dot" id="api-dot"></span>
+        <span id="api-status">Connecting to your index…</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="index-count" id="index-count">— pages</span>
+        <button class="crawl-button" id="crawl-button" type="button">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M16.4 8A6.5 6.5 0 0 0 5 5.2L3.5 7M3.6 12a6.5 6.5 0 0 0 11.4 2.8l1.5-1.8M3.5 3.8V7h3.2M16.5 16.2V13h-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Refresh index</span>
+        </button>
       </div>
     </header>
 
-    <main>
-      <section class="hero" aria-label="Search">
-        <h1 class="hero-title">Search</h1>
-        <p class="hero-subtitle">A small web index, built from pages you choose.</p>
-        <form class="search-form" id="search-form">
+    <main class="page-shell">
+      <section class="hero" id="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <span class="eyebrow"><span class="eyebrow-line"></span>Your corner of the web</span>
+          <h1 id="hero-title">Find your way<br>through <em>the noise.</em></h1>
+          <p>Search the pages you chose to crawl. Your index stays yours.</p>
+        </div>
+
+        <form class="search-form" id="search-form" role="search">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8"></circle>
             <path d="m16 16 4.2 4.2" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"></path>
           </svg>
-          <input class="query" id="query" name="q" type="search" aria-label="Search the crawled pages" autocomplete="off" spellcheck="false">
+          <input
+            id="query"
+            class="query-input"
+            name="q"
+            type="search"
+            placeholder="Search your indexed pages"
+            aria-label="Search your indexed pages"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="512"
+          >
+          <button class="clear-button" id="clear-button" type="button" aria-label="Clear search" hidden>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button class="submit-button" type="submit" aria-label="Search">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="8.7" cy="8.7" r="5.6" stroke="currentColor" stroke-width="1.6"></circle>
+              <path d="m13 13 3.6 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path>
+            </svg>
+          </button>
         </form>
-        <button class="search-button" type="submit" form="search-form">Search</button>
 
-        <aside class="crawl-warning" role="note">
-          <strong>Crawler notice:</strong> crawling sends requests to the configured websites. Only crawl sites you are permitted to access. The crawler stays on each seed’s host, checks <code>robots.txt</code>, waits between requests, and indexes at most 20 pages per run. Site terms and rate limits still apply.
-        </aside>
-        <div class="crawl-status" id="status" role="status" aria-live="polite">
-          No pages are indexed yet. Crawl the configured seed sites to build your local search index.
+        <div class="search-hint">
+          <span>Try</span>
+          <button class="query-example" type="button" data-query='"rust search"'>a phrase</button>
+          <span>or</span>
+          <button class="query-example" type="button" data-query="title:rust">a title filter</button>
+          <span class="hint-divider">·</span>
+          <kbd>/</kbd><span>to focus</span>
         </div>
-        <div class="crawl-details" id="crawl-details"></div>
+
+        <div class="notice" id="notice" role="status" aria-live="polite" hidden>
+          <span class="notice-icon" aria-hidden="true"></span>
+          <p id="notice-message"></p>
+          <button id="notice-close" class="notice-close" type="button" aria-label="Dismiss message">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
       </section>
 
-      <section class="results-area" aria-label="Search results">
-        <div class="results-meta" id="results-meta"></div>
-        <div id="results"></div>
-        <nav class="pagination" id="pagination" aria-label="Result pages" hidden>
-          <button id="previous" type="button">Previous</button>
-          <span id="page-label"></span>
-          <button id="next" type="button">Next</button>
-        </nav>
+      <section class="workspace" id="workspace" hidden aria-label="Search results">
+        <div class="results-column">
+          <div class="results-heading">
+            <div>
+              <span class="section-kicker">INDEX RESULTS</span>
+              <h2 id="results-title">Results</h2>
+            </div>
+            <span class="result-total" id="result-total"></span>
+          </div>
+
+          <div class="result-list" id="result-list" aria-live="polite"></div>
+          <div class="empty-state" id="empty-state" hidden>
+            <span class="empty-symbol" aria-hidden="true">⌕</span>
+            <h3 id="empty-title">No matches this time</h3>
+            <p id="empty-message">Try another phrase or broaden your search.</p>
+          </div>
+
+          <nav class="pagination" id="pagination" aria-label="Search result pages" hidden>
+            <button class="page-button" id="previous-button" type="button">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="m12 4-6 6 6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              Previous
+            </button>
+            <span class="page-indicator" id="page-indicator"></span>
+            <button class="page-button" id="next-button" type="button">
+              Next
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="m8 4 6 6-6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </nav>
+        </div>
+
+        <aside class="side-column" aria-label="Index information">
+          <section class="side-card index-card">
+            <div class="card-topline">
+              <span class="card-icon index-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M4 5.5h16M4 12h16M4 18.5h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                  <circle cx="18" cy="18.5" r="2" stroke="currentColor" stroke-width="1.5"/>
+                </svg>
+              </span>
+              <span class="card-label">YOUR INDEX</span>
+            </div>
+            <strong class="side-count" id="side-count">—</strong>
+            <span class="side-count-label">pages indexed locally</span>
+            <div class="card-rule"></div>
+            <p class="side-copy">Results come only from the pages in this instance’s crawl index.</p>
+          </section>
+
+          <section class="side-card syntax-card">
+            <div class="card-topline">
+              <span class="card-icon syntax-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M14 4l-4 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span class="card-label">SEARCH TIPS</span>
+            </div>
+            <ul class="syntax-list">
+              <li><code>"exact phrase"</code><span>Match a phrase</span></li>
+              <li><code>rust AND async</code><span>Require both terms</span></li>
+              <li><code>title:guide</code><span>Search a specific field</span></li>
+            </ul>
+          </section>
+
+          <section class="crawl-note">
+            <span class="crawl-note-mark" aria-hidden="true">i</span>
+            <div>
+              <strong>Before you crawl</strong>
+              <p>Only crawl sites you’re permitted to access. The crawler respects robots.txt and stays within configured seed origins.</p>
+            </div>
+          </section>
+        </aside>
+      </section>
+
+      <section class="first-run" id="first-run" hidden aria-live="polite">
+        <div class="first-run-art" aria-hidden="true">
+          <svg viewBox="0 0 120 90" fill="none">
+            <path d="M18 68h84M27 58V31h66v27M36 31V20h48v11" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M39 44h18M39 51h31M76 44h9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="87" cy="59" r="12" fill="#e1eddb" stroke="currentColor" stroke-width="2"/>
+            <path d="m96 68 8 8" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <span class="section-kicker">A FRESH START</span>
+          <h2>Your index is waiting to be built.</h2>
+          <p>Run a crawl on your configured seed sites. Only fetched pages become searchable—nothing is preloaded.</p>
+        </div>
+        <button class="first-run-button" id="first-run-crawl" type="button">Build my index</button>
       </section>
     </main>
 
-    <footer>
-      Search results are extracted from crawled pages and stored locally.
-      <a href="https://github.com/everythingisopensource/rust-search-engine">Source</a>
-      <span aria-hidden="true">·</span>
-      <a href="https://github.com/everythingisopensource/rust-search-engine/blob/main/LICENSE">Apache-2.0</a>
+    <footer class="footer">
+      <span>FIELDWORK SEARCH</span>
+      <span class="footer-note">Your index. Your rules.</span>
+      <div class="footer-links">
+        <a href="https://github.com/everythingisopensource/rust-search-engine" target="_blank" rel="noopener noreferrer">Source</a>
+        <a href="https://github.com/everythingisopensource/rust-search-engine/blob/main/WARNING.md" target="_blank" rel="noopener noreferrer">Usage warning</a>
+        <a href="https://github.com/everythingisopensource/rust-search-engine/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+      </div>
     </footer>
-
-    <script>
-      const form = document.querySelector("#search-form");
-      const input = document.querySelector("#query");
-      const status = document.querySelector("#status");
-      const results = document.querySelector("#results");
-      const meta = document.querySelector("#results-meta");
-      const pagination = document.querySelector("#pagination");
-      const crawlButton = document.querySelector("#crawl");
-      let currentPage = 1;
-      let hasMore = false;
-      let currentQuery = "";
-      let crawlToken = null;
-
-      function showError(message) {
-        status.textContent = message;
-        results.replaceChildren();
-        meta.textContent = "";
-        pagination.hidden = true;
-      }
-
-      function renderResults(data) {
-        results.replaceChildren();
-        meta.textContent = `${data.total_results.toLocaleString()} results`;
-        if (data.results.length === 0) {
-          const empty = document.createElement("p");
-          empty.className = "empty-state";
-          empty.textContent = "No matching pages. Try a different query, or crawl more of your approved seed sites.";
-          results.append(empty);
-        }
-
-        for (const item of data.results) {
-          const article = document.createElement("article");
-          article.className = "result";
-          const source = document.createElement("div");
-          source.className = "result-source";
-          const mark = document.createElement("span");
-          mark.className = "source-mark";
-          mark.textContent = (new URL(item.url).hostname || "?").slice(0, 1).toUpperCase();
-          const host = document.createElement("span");
-          host.textContent = new URL(item.url).hostname;
-          source.append(mark, host);
-
-          const heading = document.createElement("h2");
-          heading.className = "result-title";
-          const link = document.createElement("a");
-          link.href = item.url;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          link.textContent = item.title;
-          heading.append(link);
-
-          const url = document.createElement("div");
-          url.className = "result-url";
-          url.textContent = item.url;
-          const excerpt = document.createElement("p");
-          excerpt.className = "result-excerpt";
-          excerpt.textContent = item.excerpt;
-          const category = document.createElement("div");
-          category.className = "result-category";
-          category.textContent = item.category;
-          article.append(source, heading, url, excerpt, category);
-          results.append(article);
-        }
-
-        currentPage = data.page;
-        hasMore = data.has_more;
-        pagination.hidden = data.total_results === 0;
-        document.querySelector("#previous").disabled = currentPage <= 1;
-        document.querySelector("#next").disabled = !hasMore;
-        document.querySelector("#page-label").textContent = `Page ${currentPage}`;
-      }
-
-      async function search(page = 1) {
-        const query = input.value.trim();
-        if (!query) {
-          showError("Enter a query to search indexed pages.");
-          input.focus();
-          return;
-        }
-        currentQuery = query;
-        document.body.classList.add("has-results");
-        status.textContent = "Searching…";
-        results.replaceChildren();
-        pagination.hidden = true;
-        const params = new URLSearchParams({ q: query, page: String(page), per_page: "10" });
-        history.replaceState(null, "", `/?${params}`);
-        try {
-          const response = await fetch(`/api/search?${params}`);
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.error || "Search failed.");
-          status.textContent = "";
-          renderResults(data);
-        } catch (error) {
-          showError(error.message || "Search failed. Check the server and try again.");
-        }
-      }
-
-      async function refreshCount() {
-        const response = await fetch("/api/health");
-        if (!response.ok) throw new Error("Could not read index status.");
-        const data = await response.json();
-        const count = Number(data.documents || 0);
-        document.querySelector("#doc-count").textContent = `${count.toLocaleString()} indexed ${count === 1 ? "page" : "pages"}`;
-        return count;
-      }
-
-      async function startCrawl() {
-        const headers = crawlToken ? { Authorization: `Bearer ${crawlToken}` } : {};
-        let response = await fetch("/api/crawl", { method: "POST", headers });
-        if (response.status === 401 && crawlToken === null) {
-          const token = window.prompt("Enter the administrator crawl token:");
-          if (!token) throw new Error("A crawl API token is required.");
-          crawlToken = token;
-          response = await fetch("/api/crawl", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${crawlToken}` },
-          });
-          if (response.status === 401) crawlToken = null;
-        }
-        return response;
-      }
-
-      form.addEventListener("submit", (event) => {
-        event.preventDefault();
-        search(1);
-      });
-
-      crawlButton.addEventListener("click", async () => {
-        crawlButton.disabled = true;
-        crawlButton.textContent = "Crawling…";
-        status.textContent = "Checking seed sites and their robots.txt rules…";
-        document.querySelector("#crawl-details").textContent = "";
-        try {
-          const response = await startCrawl();
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.error || "Crawl failed.");
-          await refreshCount();
-          const warnings = Array.isArray(data.warnings) ? data.warnings : [];
-          status.textContent = `Crawl finished: ${data.pages_indexed} pages fetched; ${data.pages_skipped} skipped.`;
-          document.querySelector("#crawl-details").textContent = warnings.join(" ");
-          if (currentQuery) await search(1);
-        } catch (error) {
-          status.textContent = error.message || "Crawl failed. Check the seed file and server logs.";
-        } finally {
-          crawlButton.disabled = false;
-          crawlButton.textContent = "Crawl seed sites";
-        }
-      });
-
-      document.querySelector("#previous").addEventListener("click", () => search(currentPage - 1));
-      document.querySelector("#next").addEventListener("click", () => {
-        if (hasMore) search(currentPage + 1);
-      });
-
-      const initialQuery = new URLSearchParams(location.search).get("q");
-      if (initialQuery) {
-        input.value = initialQuery;
-        search(Number(new URLSearchParams(location.search).get("page")) || 1);
-      }
-      refreshCount().catch((error) => {
-        status.textContent = error.message;
-      });
-    </script>
   </body>
 </html>

@@ -68,6 +68,8 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(index_page))
         .route("/favicon.svg", get(favicon))
+        .route("/app.css", get(stylesheet))
+        .route("/app.js", get(script))
         .route("/api/health", get(health))
         .route("/api/search", get(search_documents))
         .route("/api/crawl", post(crawl_documents))
@@ -127,10 +129,32 @@ async fn index_page() -> Response {
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
     );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
     response
+}
+
+async fn stylesheet() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../web/app.css"),
+    )
+}
+
+async fn script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../web/app.js"),
+    )
 }
 
 async fn favicon() -> impl IntoResponse {
