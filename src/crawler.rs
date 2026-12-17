@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, StatusCode, header};
-use robotstxt::DefaultMatcher;
+use robotstxt::{DefaultMatcher, RobotsParseHandler, parse_robotstxt};
 use scraper::{Html, Selector};
 use tokio::{net::lookup_host, time::Instant};
 use url::{Host, Url};
@@ -19,6 +19,8 @@ const USER_AGENT: &str =
 const MAX_PAGES_PER_RUN: usize = 20;
 const MAX_SEEDS: usize = 20;
 const MAX_LINKS_PER_PAGE: usize = 100;
+const MAX_SITEMAPS_PER_HOST: usize = 10;
+const MAX_SITEMAP_URLS: usize = 1000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
@@ -28,6 +30,38 @@ pub struct CrawlOutcome {
     pub documents: Vec<IndexedDocument>,
     pub pages_skipped: usize,
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResourceKind {
+    Page,
+    Sitemap,
+}
+
+struct ExtractedPage {
+    document: Option<IndexedDocument>,
+    links: Vec<Url>,
+}
+
+#[derive(Default)]
+struct RobotsMetadata {
+    sitemaps: Vec<String>,
+}
+
+impl RobotsParseHandler for RobotsMetadata {
+    fn handle_robots_start(&mut self) {}
+    fn handle_robots_end(&mut self) {}
+    fn handle_user_agent(&mut self, _line_num: u32, _user_agent: &str) {}
+    fn handle_allow(&mut self, _line_num: u32, _value: &str) {}
+    fn handle_disallow(&mut self, _line_num: u32, _value: &str) {}
+
+    fn handle_sitemap(&mut self, _line_num: u32, value: &str) {
+        if self.sitemaps.len() < MAX_SITEMAPS_PER_HOST {
+            self.sitemaps.push(value.to_owned());
+        }
+    }
+
+    fn handle_unknown_action(&mut self, _line_num: u32, _action: &str, _value: &str) {}
 }
 
 pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
@@ -57,16 +91,18 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
         }
     }
 
-    let mut queue: VecDeque<(Url, String)> = seeds
+    let mut queue: VecDeque<(Url, String, ResourceKind)> = seeds
         .into_iter()
         .filter_map(|seed| {
             let origin = origin_key(&seed).ok()?;
-            clients.contains_key(&origin).then_some((seed, origin))
+            clients
+                .contains_key(&origin)
+                .then_some((seed, origin, ResourceKind::Page))
         })
         .collect();
     let mut queued: HashSet<String> = queue
         .iter()
-        .map(|(url, _)| url.as_str().to_owned())
+        .map(|(url, _, _)| url.as_str().to_owned())
         .collect();
     let mut visited = HashSet::new();
     let mut robots_cache: HashMap<String, Option<String>> = HashMap::new();
@@ -75,7 +111,7 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
     let mut pages_skipped = 0;
     let mut page_requests = 0;
 
-    while let Some((url, origin)) = queue.pop_front() {
+    while let Some((url, origin, kind)) = queue.pop_front() {
         queued.remove(url.as_str());
         if page_requests >= MAX_PAGES_PER_RUN {
             break;
@@ -124,6 +160,26 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
                     None
                 }
             };
+            if let Some(robots_text) = robots.as_deref() {
+                let mut metadata = RobotsMetadata::default();
+                parse_robotstxt(robots_text, &mut metadata);
+                for sitemap in metadata.sitemaps.into_iter().rev() {
+                    if let Ok(sitemap_url) = url.join(&sitemap)
+                        && validate_http_url(&sitemap_url).is_ok()
+                        && origin_key(&sitemap_url)
+                            .is_ok_and(|sitemap_origin| sitemap_origin == origin)
+                    {
+                        queue_resource(
+                            &mut queue,
+                            &mut queued,
+                            &visited,
+                            sitemap_url,
+                            &origin,
+                            ResourceKind::Sitemap,
+                        );
+                    }
+                }
+            }
             robots_cache.insert(origin.clone(), robots);
         }
 
@@ -140,31 +196,69 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
         page_requests += 1;
         match fetch_response(client, &url, &origin, Some(robots), &mut last_request).await {
             Ok(response) if response.status().is_success() => {
-                if !response
+                let final_url = response.url().clone();
+                let noindex_header = response
+                    .headers()
+                    .get("x-robots-tag")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(contains_noindex);
+                let is_html = response
                     .headers()
                     .get(header::CONTENT_TYPE)
                     .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"))
+                    .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
+                let is_xml = response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(is_xml_content_type)
+                    || url.path().to_ascii_lowercase().ends_with(".xml");
+                if (kind == ResourceKind::Page && !is_html)
+                    || (kind == ResourceKind::Sitemap && !is_xml)
                 {
                     pages_skipped += 1;
                     continue;
                 }
                 match read_limited(response).await {
-                    Ok(bytes) => match extract_page(&url, &bytes) {
-                        Some((document, links)) => {
-                            documents.push(document);
-                            for link in links {
+                    Ok(bytes) => match kind {
+                        ResourceKind::Sitemap => {
+                            let sitemap_urls = parse_sitemap(&final_url, &bytes);
+                            if sitemap_urls.is_empty() {
+                                pages_skipped += 1;
+                            }
+                            for (sitemap_url, sitemap_kind) in sitemap_urls {
+                                queue_resource(
+                                    &mut queue,
+                                    &mut queued,
+                                    &visited,
+                                    sitemap_url,
+                                    &origin,
+                                    sitemap_kind,
+                                );
+                            }
+                        }
+                        ResourceKind::Page => {
+                            let Some(extracted) = extract_page(&final_url, &bytes, noindex_header)
+                            else {
+                                pages_skipped += 1;
+                                continue;
+                            };
+                            if let Some(document) = extracted.document {
+                                documents.push(document);
+                            } else {
+                                pages_skipped += 1;
+                            }
+                            for link in extracted.links {
                                 let link_text = link.as_str().to_owned();
                                 if origin_key(&link).is_ok_and(|link_origin| link_origin == origin)
                                     && queued.len() < MAX_PAGES_PER_RUN * MAX_LINKS_PER_PAGE
                                     && !visited.contains(&link_text)
                                     && queued.insert(link_text)
                                 {
-                                    queue.push_back((link, origin.clone()));
+                                    queue.push_back((link, origin.clone(), ResourceKind::Page));
                                 }
                             }
                         }
-                        None => pages_skipped += 1,
                     },
                     Err(error) => {
                         pages_skipped += 1;
@@ -188,6 +282,23 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
         pages_skipped,
         warnings,
     })
+}
+
+fn queue_resource(
+    queue: &mut VecDeque<(Url, String, ResourceKind)>,
+    queued: &mut HashSet<String>,
+    visited: &HashSet<String>,
+    url: Url,
+    origin: &str,
+    kind: ResourceKind,
+) {
+    let url_text = url.as_str().to_owned();
+    if queued.len() < MAX_PAGES_PER_RUN * MAX_LINKS_PER_PAGE
+        && !visited.contains(&url_text)
+        && queued.insert(url_text)
+    {
+        queue.push_back((url, origin.to_owned(), kind));
+    }
 }
 
 fn read_seeds(path: &Path) -> Result<Vec<Url>> {
@@ -370,13 +481,17 @@ fn origin_key(url: &Url) -> Result<String> {
     Ok(format!("{}://{host}:{port}", url.scheme()))
 }
 
-fn extract_page(base_url: &Url, body: &[u8]) -> Option<(IndexedDocument, Vec<Url>)> {
+fn extract_page(base_url: &Url, body: &[u8], noindex_header: bool) -> Option<ExtractedPage> {
     let html = String::from_utf8_lossy(body);
     let document = Html::parse_document(&html);
     let title_selector = Selector::parse("title").ok()?;
     let body_selector = Selector::parse("body").ok()?;
     let content_selector = Selector::parse("main, article").ok()?;
     let link_selector = Selector::parse("a[href]").ok()?;
+    let meta_robots_selector =
+        Selector::parse("meta[name=\"robots\"], meta[name=\"googlebot\"]").ok()?;
+    let description_selector = Selector::parse("meta[name=\"description\"]").ok()?;
+    let canonical_selector = Selector::parse("link[rel~=\"canonical\"][href]").ok()?;
 
     let title = document
         .select(&title_selector)
@@ -390,14 +505,22 @@ fn extract_page(base_url: &Url, body: &[u8]) -> Option<(IndexedDocument, Vec<Url
         .select(&content_selector)
         .next()
         .or_else(|| document.select(&body_selector).next());
-    let body_text = content_node
+    let mut body_text = content_node
         .map(|node| node.text().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    if body_text.chars().count() < 40 {
-        return None;
+    let description = document
+        .select(&description_selector)
+        .next()
+        .and_then(|element| element.value().attr("content"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !description.is_empty() && !body_text.contains(&description) {
+        body_text = format!("{description} {body_text}").trim().to_owned();
     }
 
     let title = if title.is_empty() {
@@ -405,8 +528,43 @@ fn extract_page(base_url: &Url, body: &[u8]) -> Option<(IndexedDocument, Vec<Url
     } else {
         title
     };
-    let links = document
+    let mut canonical_url = base_url.clone();
+    if let Some(canonical) = document
+        .select(&canonical_selector)
+        .filter_map(|element| element.value().attr("href"))
+        .find_map(|href| base_url.join(href).ok())
+        .filter(|canonical| {
+            validate_http_url(canonical).is_ok()
+                && origin_key(canonical).ok() == origin_key(base_url).ok()
+        })
+    {
+        canonical_url = canonical;
+    }
+    canonical_url.set_fragment(None);
+    let noindex = noindex_header
+        || document.select(&meta_robots_selector).any(|element| {
+            element
+                .value()
+                .attr("content")
+                .is_some_and(contains_noindex)
+        });
+    let nofollow = document.select(&meta_robots_selector).any(|element| {
+        element.value().attr("content").is_some_and(|content| {
+            content.split(',').any(|directive| {
+                directive.trim().eq_ignore_ascii_case("nofollow")
+                    || directive.trim().eq_ignore_ascii_case("none")
+            })
+        })
+    });
+    let links: Vec<Url> = document
         .select(&link_selector)
+        .filter(|anchor| {
+            !nofollow
+                && !anchor.value().attr("rel").is_some_and(|rel| {
+                    rel.split_ascii_whitespace()
+                        .any(|v| v.eq_ignore_ascii_case("nofollow"))
+                })
+        })
         .filter_map(|anchor| anchor.value().attr("href"))
         .filter_map(|href| base_url.join(href).ok())
         .filter_map(|mut link| {
@@ -417,15 +575,66 @@ fn extract_page(base_url: &Url, body: &[u8]) -> Option<(IndexedDocument, Vec<Url
         .take(MAX_LINKS_PER_PAGE)
         .collect();
 
-    Some((
-        IndexedDocument {
-            title,
-            url: base_url.as_str().to_owned(),
-            body: body_text,
-            category: base_url.host_str().unwrap_or_default().to_owned(),
-        },
+    let indexed_document = (body_text.chars().count() >= 40 && !noindex).then(|| IndexedDocument {
+        title,
+        url: canonical_url.as_str().to_owned(),
+        body: body_text,
+        category: base_url.host_str().unwrap_or_default().to_owned(),
+    });
+    if indexed_document.is_none() && links.is_empty() {
+        return None;
+    }
+    Some(ExtractedPage {
+        document: indexed_document,
         links,
-    ))
+    })
+}
+
+fn contains_noindex(directives: &str) -> bool {
+    directives.split(',').any(|directive| {
+        let directive = directive
+            .rsplit_once(':')
+            .map_or(directive, |(_, value)| value)
+            .trim();
+        directive.eq_ignore_ascii_case("noindex") || directive.eq_ignore_ascii_case("none")
+    })
+}
+
+fn parse_sitemap(base_url: &Url, body: &[u8]) -> Vec<(Url, ResourceKind)> {
+    let markup = String::from_utf8_lossy(body);
+    let sitemap = Html::parse_document(&markup);
+    let Ok(sitemap_index_selector) = Selector::parse("sitemapindex") else {
+        return Vec::new();
+    };
+    let Ok(location_selector) = Selector::parse("loc") else {
+        return Vec::new();
+    };
+    let kind = if sitemap.select(&sitemap_index_selector).next().is_some() {
+        ResourceKind::Sitemap
+    } else {
+        ResourceKind::Page
+    };
+    sitemap
+        .select(&location_selector)
+        .filter_map(|location| {
+            let value = location.text().collect::<String>();
+            let mut url = base_url.join(value.trim()).ok()?;
+            validate_http_url(&url).ok()?;
+            url.set_fragment(None);
+            (origin_key(&url).ok()? == origin_key(base_url).ok()?).then_some((url, kind))
+        })
+        .take(MAX_SITEMAP_URLS)
+        .collect()
+}
+
+fn is_xml_content_type(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/xml" || media_type == "text/xml" || media_type.ends_with("+xml")
 }
 
 #[cfg(test)]
@@ -466,17 +675,103 @@ mod tests {
     fn html_extraction_creates_documents_and_same_host_links() {
         let base = Url::parse("https://example.test/page").expect("valid URL");
         let html = br#"
-            <html><head><title>Example Search</title></head>
+            <html><head><title>Example Search</title>
+            <meta name="description" content="Search engine documentation introduction">
+            <link rel="canonical" href="/canonical">
+            </head>
             <body><main><p>This page contains enough searchable text for indexing.
             It explains search engines, crawlers, and documents.</p>
             <a href="/next">Next page</a><a href="https://other.example/out">External</a>
             </main></body></html>
         "#;
-        let (document, links) = extract_page(&base, html).expect("page should be extracted");
+        let extracted = extract_page(&base, html, false).expect("page should be extracted");
+        let document = extracted.document.expect("page should be indexable");
         assert_eq!(document.title, "Example Search");
-        assert!(document.body.contains("search engines"));
-        assert_eq!(links.len(), 1);
-        assert_eq!(links[0].as_str(), "https://example.test/next");
+        assert!(
+            document
+                .body
+                .contains("Search engine documentation introduction")
+        );
+        assert_eq!(document.url, "https://example.test/canonical");
+        assert_eq!(extracted.links.len(), 1);
+        assert_eq!(extracted.links[0].as_str(), "https://example.test/next");
+    }
+
+    #[test]
+    fn noindex_and_nofollow_metadata_are_honored() {
+        let base = Url::parse("https://example.test/page").expect("valid URL");
+        let html = br#"
+            <html><head><title>No Index</title>
+            <meta name="robots" content="noindex"></head>
+            <body><main><p>This page contains enough content to be crawled and examined
+            but must not be added to the searchable index.</p>
+            <a href="/private">Private</a></main></body></html>
+        "#;
+        let extracted = extract_page(&base, html, false).expect("links can still be extracted");
+        assert!(extracted.document.is_none());
+        assert_eq!(extracted.links.len(), 1);
+
+        assert!(contains_noindex("noindex"));
+        assert!(contains_noindex("Googlebot: noindex, nofollow"));
+        assert!(!contains_noindex("index, follow"));
+        assert!(
+            extract_page(&base, html, true)
+                .expect("links can still be extracted")
+                .document
+                .is_none()
+        );
+
+        let nofollow_html = br#"
+            <html><head><title>No Follow</title>
+            <meta name="robots" content="nofollow"></head>
+            <body><main><p>This page has useful indexable text but linked pages should
+            not be followed from this page by the crawler.</p>
+            <a href="/private">Private</a></main></body></html>
+        "#;
+        let nofollow_page =
+            extract_page(&base, nofollow_html, false).expect("page should be extracted");
+        assert!(nofollow_page.document.is_some());
+        assert!(nofollow_page.links.is_empty());
+    }
+
+    #[test]
+    fn sitemap_entries_and_sitemap_indexes_are_limited_to_seed_origin() {
+        let base = Url::parse("https://example.test/sitemap.xml").expect("valid URL");
+        let sitemap = br#"<?xml version="1.0"?>
+            <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+              <url><loc>https://example.test/one</loc></url>
+              <url><loc>https://other.example/two</loc></url>
+            </urlset>"#;
+        let pages = parse_sitemap(&base, sitemap);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].0.as_str(), "https://example.test/one");
+        assert_eq!(pages[0].1, ResourceKind::Page);
+
+        let sitemap_index = br#"<?xml version="1.0"?>
+            <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+              <sitemap><loc>https://example.test/child.xml</loc></sitemap>
+            </sitemapindex>"#;
+        let children = parse_sitemap(&base, sitemap_index);
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].1, ResourceKind::Sitemap);
+    }
+
+    #[test]
+    fn sitemap_content_type_must_be_xml() {
+        assert!(is_xml_content_type("application/xml; charset=utf-8"));
+        assert!(is_xml_content_type("application/sitemap+xml"));
+        assert!(!is_xml_content_type("application/xml-malformed"));
+        assert!(!is_xml_content_type("text/html"));
+    }
+
+    #[test]
+    fn robots_sitemap_discovery_is_bounded() {
+        let robots = (0..=MAX_SITEMAPS_PER_HOST)
+            .map(|index| format!("Sitemap: https://example.test/{index}.xml\n"))
+            .collect::<String>();
+        let mut metadata = RobotsMetadata::default();
+        parse_robotstxt(&robots, &mut metadata);
+        assert_eq!(metadata.sitemaps.len(), MAX_SITEMAPS_PER_HOST);
     }
 
     #[test]

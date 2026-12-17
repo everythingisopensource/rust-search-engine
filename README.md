@@ -8,6 +8,7 @@ A self-hosted search service with a project-owned Rust inverted index, a seed-ba
 
 - Inverted indexing, phrase and boolean queries, field filters, and BM25 ranking implemented in this project
 - Crawler for a small, editable list of seed URLs
+- Discovers same-origin links and robots.txt-declared sitemaps; honors page-level `noindex`, `nofollow`, and same-origin canonical URLs
 - Persistent crawled-page records in `data/crawled/documents.json`; the search index is built from these records at startup
 - Google/DDG-inspired, responsive search UI with crawl controls and paginated results
 - Crawl status, warnings, host restrictions, response-size limits, and a page cap
@@ -65,6 +66,7 @@ src/                  Rust HTTP server, crawler, query parser, inverted index, a
 web/index.html        Search interface
 crawler/seeds.txt     Initial URLs; edit to choose crawl sources
 data/crawled/         Persistent pages fetched by the crawler (local, not committed)
+docs/architecture.md  Research notes, design decisions, and sources
 ```
 
 ## Development
@@ -82,3 +84,5 @@ Bug reports and feature proposals can be opened as [GitHub issues](https://githu
 ## License
 
 Project code is licensed under the [Apache License, Version 2.0](LICENSE). Third-party crates retain their own licenses; for example, the HTML parser crate is ISC-licensed, while other dependencies are MIT and/or Apache-2.0. These dependency licenses do not change the license of this project. Review and preserve their notices when redistributing.
+
+See [architecture and design notes](docs/architecture.md) for the external references and the original design choices they informed.
