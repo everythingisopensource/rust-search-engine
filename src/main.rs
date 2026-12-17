@@ -99,16 +99,6 @@ impl IntoResponse for SearchApiError {
                 Json(ErrorResponse { error: message }),
             )
                 .into_response(),
-            SearchError::Internal(error) => {
-                eprintln!("search request failed: {error:#}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorResponse {
-                        error: "The search request could not be completed.".to_owned(),
-                    }),
-                )
-                    .into_response()
-            }
         }
     }
 }
