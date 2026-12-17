@@ -11,9 +11,12 @@ A self-hosted search service with a project-owned Rust inverted index, a seed-ba
 - Discovers same-origin links and robots.txt-declared sitemaps; honors page-level `noindex`, `nofollow`, and same-origin canonical URLs
 - Persistent crawled-page records in `data/crawled/documents.json`; the search index is built from these records at startup
 - Google/DDG-inspired, responsive search UI with crawl controls and paginated results
-- Crawl status, warnings, host restrictions, response-size limits, and a page cap
+- Atomic document-store updates and index rebuilds that leave queries available
+- Graceful shutdown on Ctrl-C/SIGTERM, crawl status, host restrictions, response-size limits, and a page cap
 
 This is a small, single-process search project, not a web-scale crawler or distributed search service.
+
+**Production warning:** this version is experimental, has no search API authentication or rate limiting, and loads its complete corpus and index into memory. Public binds require a crawl API token, but read [`WARNING.md`](WARNING.md) before deploying or crawling.
 
 ## Crawler warning
 
@@ -23,7 +26,7 @@ The seed file is [`crawler/seeds.txt`](crawler/seeds.txt). It contains real publ
 
 The crawler is manually triggered from the UI or with `POST /api/crawl`. It does not crawl during startup. The robots policy follows the [Robots Exclusion Protocol (RFC 9309)](https://www.rfc-editor.org/rfc/rfc9309), using Google's open-source robots parser.
 
-The server binds to localhost by default. Do not expose it publicly without adding authentication and request rate limits, especially for the crawl endpoint.
+The server binds to localhost by default. A non-loopback `SEARCH_BIND` requires `CRAWL_API_TOKEN`, which protects the crawl endpoint; search and health endpoints remain public. Add TLS and request rate limits at a reverse proxy before exposing the service publicly.
 
 ## Run
 
@@ -37,6 +40,14 @@ To crawl from a script:
 
 ```sh
 curl -X POST http://127.0.0.1:3000/api/crawl
+```
+
+For a protected crawl endpoint, set a randomly generated `CRAWL_API_TOKEN` (at least 32 visible ASCII characters) and send it as a bearer token. The web UI prompts for the token when needed.
+
+```sh
+export CRAWL_API_TOKEN="$(openssl rand -hex 32)"
+curl -X POST http://127.0.0.1:3000/api/crawl \
+  -H "Authorization: Bearer $CRAWL_API_TOKEN"
 ```
 
 The health endpoint reports the indexed page count:
@@ -56,6 +67,7 @@ curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20performance&page=1&per_pag
 ## Configuration
 
 - `SEARCH_BIND`: listening address; defaults to `127.0.0.1:3000`
+- `CRAWL_API_TOKEN`: bearer token for crawl requests; required with at least 32 visible ASCII characters when `SEARCH_BIND` is not loopback
 - `SEARCH_INDEX_DIR`: crawled-document storage directory; defaults to `data/crawled`
 - `CRAWL_SEEDS_FILE`: seed URL file; defaults to `crawler/seeds.txt`
 
@@ -67,6 +79,7 @@ web/index.html        Search interface
 crawler/seeds.txt     Initial URLs; edit to choose crawl sources
 data/crawled/         Persistent pages fetched by the crawler (local, not committed)
 docs/architecture.md  Research notes, design decisions, and sources
+WARNING.md            Production, capacity, and crawler-use warnings
 ```
 
 ## Development

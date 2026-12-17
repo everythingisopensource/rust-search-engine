@@ -3,10 +3,11 @@ mod search;
 
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -19,6 +20,7 @@ use crate::search::{SearchEngine, SearchError, SearchResponse};
 struct AppState {
     search: Arc<SearchEngine>,
     crawl_lock: Arc<Mutex<()>>,
+    crawl_authorization: Option<HeaderValue>,
     seed_file: PathBuf,
 }
 
@@ -52,6 +54,15 @@ async fn main() -> anyhow::Result<()> {
     let bind_address: SocketAddr = env::var("SEARCH_BIND")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_owned())
         .parse()?;
+    let crawl_token = match env::var("CRAWL_API_TOKEN") {
+        Ok(token) => Some(token),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).context("CRAWL_API_TOKEN is not valid Unicode"),
+    };
+    let crawl_authorization = crawl_authorization(crawl_token.as_deref())?;
+    if !bind_address.ip().is_loopback() && crawl_authorization.is_none() {
+        anyhow::bail!("CRAWL_API_TOKEN is required when SEARCH_BIND is not a loopback address");
+    }
 
     let search = Arc::new(SearchEngine::open(index_path)?);
     let app = Router::new()
@@ -63,13 +74,52 @@ async fn main() -> anyhow::Result<()> {
         .with_state(AppState {
             search,
             crawl_lock: Arc::new(Mutex::new(())),
+            crawl_authorization,
             seed_file,
         });
 
     let listener = tokio::net::TcpListener::bind(bind_address).await?;
     println!("Search server listening on http://{bind_address}");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        let result = match terminate {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    result = wait_for_ctrl_c() => result,
+                    _ = terminate.recv() => Ok(()),
+                }
+            }
+            Err(error) => {
+                eprintln!("could not install SIGTERM handler: {error}; waiting for Ctrl-C");
+                wait_for_ctrl_c().await
+            }
+        };
+        if let Err(error) = result {
+            eprintln!("could not wait for shutdown signal: {error}");
+        }
+    }
+
+    #[cfg(not(unix))]
+    wait_for_ctrl_c()
+        .await
+        .unwrap_or_else(|error| eprintln!("could not wait for shutdown signal: {error}"));
+}
+
+async fn wait_for_ctrl_c() -> std::io::Result<()> {
+    loop {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => return Ok(()),
+            Err(error) => eprintln!("could not wait for Ctrl-C: {error}; retrying"),
+        }
+    }
 }
 
 async fn index_page() -> Response {
@@ -116,7 +166,15 @@ async fn search_documents(
 
 async fn crawl_documents(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<CrawlResponse>, CrawlApiError> {
+    if let Some(expected) = &state.crawl_authorization
+        && !headers
+            .get(header::AUTHORIZATION)
+            .is_some_and(|actual| constant_time_eq(actual.as_bytes(), expected.as_bytes()))
+    {
+        return Err(CrawlApiError::Unauthorized);
+    }
     let _guard = state
         .crawl_lock
         .clone()
@@ -137,10 +195,34 @@ async fn crawl_documents(
     }))
 }
 
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+        == 0
+}
+
+fn crawl_authorization(token: Option<&str>) -> anyhow::Result<Option<HeaderValue>> {
+    let Some(token) = token.filter(|token| !token.is_empty()) else {
+        return Ok(None);
+    };
+    if token.len() < 32 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        anyhow::bail!("CRAWL_API_TOKEN must contain at least 32 visible ASCII characters");
+    }
+    let authorization = format!("Bearer {token}")
+        .parse::<HeaderValue>()
+        .context("CRAWL_API_TOKEN contains characters that cannot be used in a header")?;
+    Ok(Some(authorization))
+}
+
 struct SearchApiError(SearchError);
 
 enum CrawlApiError {
     Busy,
+    Unauthorized,
     Internal(anyhow::Error),
 }
 
@@ -175,6 +257,14 @@ impl IntoResponse for SearchApiError {
 impl IntoResponse for CrawlApiError {
     fn into_response(self) -> Response {
         match self {
+            Self::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                Json(ErrorResponse {
+                    error: "A valid crawl API token is required.".to_owned(),
+                }),
+            )
+                .into_response(),
             Self::Busy => (
                 StatusCode::CONFLICT,
                 Json(ErrorResponse {
@@ -193,5 +283,33 @@ impl IntoResponse for CrawlApiError {
                     .into_response()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{constant_time_eq, crawl_authorization};
+
+    #[test]
+    fn token_comparison_checks_length_and_all_bytes() {
+        assert!(constant_time_eq(b"Bearer secret", b"Bearer secret"));
+        assert!(!constant_time_eq(b"Bearer secret", b"Bearer other"));
+        assert!(!constant_time_eq(b"Bearer secret", b"Bearer secret!"));
+    }
+
+    #[test]
+    fn crawl_token_must_be_long_and_visible_ascii() {
+        assert!(
+            crawl_authorization(None)
+                .expect("missing token should be allowed on loopback")
+                .is_none()
+        );
+        assert!(crawl_authorization(Some("short")).is_err());
+        assert!(
+            crawl_authorization(Some("0123456789abcdef0123456789abcdef"))
+                .expect("strong token should be accepted")
+                .is_some()
+        );
+        assert!(crawl_authorization(Some("0123456789abcdef0123456789abcdef\n")).is_err());
     }
 }

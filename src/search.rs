@@ -1,8 +1,12 @@
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, File, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::{
+        Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
@@ -15,9 +19,11 @@ const BM25_B: f64 = 0.75;
 const FIELD_WEIGHTS: [f64; 3] = [2.5, 1.0, 1.5];
 const FIELD_NAMES: [&str; 3] = ["title", "body", "category"];
 const DOCUMENTS_FILE: &str = "documents.json";
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub struct SearchEngine {
     index: RwLock<SearchIndex>,
+    update_lock: Mutex<()>,
     documents_path: PathBuf,
 }
 
@@ -149,6 +155,7 @@ impl SearchEngine {
         };
         Ok(Self {
             index: RwLock::new(SearchIndex::build(documents)),
+            update_lock: Mutex::new(()),
             documents_path,
         })
     }
@@ -162,11 +169,16 @@ impl SearchEngine {
     }
 
     pub fn index_documents(&self, documents: Vec<IndexedDocument>) -> Result<()> {
-        let mut index = self
+        let _update_guard = self
+            .update_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("search index update lock is poisoned"))?;
+        let index = self
             .index
-            .write()
+            .read()
             .map_err(|_| anyhow::anyhow!("search index lock is poisoned"))?;
         let mut all_documents = index.documents.clone();
+        drop(index);
         let mut document_ids: HashMap<String, usize> = all_documents
             .iter()
             .enumerate()
@@ -180,8 +192,12 @@ impl SearchEngine {
                 all_documents.push(document);
             }
         }
-        save_documents(&self.documents_path, &all_documents)?;
-        *index = SearchIndex::build(all_documents);
+        let updated_index = SearchIndex::build(all_documents);
+        save_documents(&self.documents_path, &updated_index.documents)?;
+        *self
+            .index
+            .write()
+            .map_err(|_| anyhow::anyhow!("search index lock is poisoned"))? = updated_index;
         Ok(())
     }
 
@@ -663,7 +679,75 @@ fn tokenize(text: &str) -> Vec<String> {
 
 fn save_documents(path: &Path, documents: &[IndexedDocument]) -> Result<()> {
     let encoded = serde_json::to_vec_pretty(documents).context("could not encode documents")?;
-    fs::write(path, encoded).with_context(|| format!("could not write {}", path.display()))
+    let parent = path
+        .parent()
+        .context("document store path does not have a parent directory")?;
+    let (temporary_path, mut temporary_file) = create_temporary_file(path)?;
+    let write_result: Result<()> = (|| {
+        temporary_file
+            .write_all(&encoded)
+            .with_context(|| format!("could not write {}", temporary_path.display()))?;
+        temporary_file
+            .sync_all()
+            .with_context(|| format!("could not sync {}", temporary_path.display()))?;
+        drop(temporary_file);
+        fs::rename(&temporary_path, path)
+            .with_context(|| format!("could not replace {}", path.display()))?;
+        Ok(())
+    })();
+
+    match write_result {
+        Ok(()) => Ok(()),
+        Err(error) => match fs::remove_file(&temporary_path) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) if cleanup_error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+            }
+            Err(cleanup_error) => Err(error.context(format!(
+                "additionally, temporary file cleanup failed for {}: {cleanup_error}",
+                temporary_path.display()
+            ))),
+        },
+    }
+    .with_context(|| format!("could not persist documents in {}", parent.display()))
+}
+
+fn create_temporary_file(path: &Path) -> Result<(PathBuf, File)> {
+    let parent = path
+        .parent()
+        .context("document store path does not have a parent directory")?;
+    let file_name = path
+        .file_name()
+        .context("document store path does not have a file name")?;
+    for _ in 0..100 {
+        let mut temporary_name = file_name.to_os_string();
+        temporary_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary_path = parent.join(temporary_name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_path)
+        {
+            Ok(file) => return Ok((temporary_path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "could not create temporary document store file in {}",
+                        parent.display()
+                    )
+                });
+            }
+        }
+    }
+    anyhow::bail!(
+        "could not allocate a unique temporary document store file in {}",
+        parent.display()
+    )
 }
 
 fn excerpt(body: &str, query: &str) -> String {
@@ -839,6 +923,59 @@ mod tests {
             Err(SearchError::InvalidQuery(_))
         ));
 
+        fs::remove_dir_all(path).expect("temporary index should be removed");
+    }
+
+    #[test]
+    fn replacing_a_document_keeps_one_current_result_per_url() {
+        let path = temporary_index_path();
+        let engine = SearchEngine::open(path.clone()).expect("index should open");
+        let mut document = test_documents().remove(0);
+        engine
+            .index_documents(vec![document.clone()])
+            .expect("initial document should be indexed");
+
+        document.title = "Fresh Result".to_owned();
+        document.body = "Fresh replacement text for the indexed document.".to_owned();
+        engine
+            .index_documents(vec![document])
+            .expect("replacement document should be indexed");
+
+        let response = engine
+            .search("fresh", 1, 10)
+            .expect("replacement query should succeed");
+        assert_eq!(
+            engine.document_count().expect("count should be available"),
+            1
+        );
+        assert_eq!(response.total_results, 1);
+        assert_eq!(response.results[0].title, "Fresh Result");
+        drop(engine);
+        fs::remove_dir_all(path).expect("temporary index should be removed");
+    }
+
+    #[test]
+    fn failed_persistence_does_not_publish_an_index_update() {
+        let path = temporary_index_path();
+        let engine = SearchEngine::open(path.clone()).expect("index should open");
+        let documents_path = path.join(DOCUMENTS_FILE);
+        fs::remove_file(&documents_path).expect("empty document store should exist");
+        fs::create_dir(&documents_path).expect("replacement target directory should be created");
+
+        assert!(engine.index_documents(test_documents()).is_err());
+        assert_eq!(
+            engine.document_count().expect("count should be available"),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(&path)
+                .expect("index directory should be readable")
+                .count(),
+            1,
+            "failed persistence should clean up its temporary file"
+        );
+
+        drop(engine);
         fs::remove_dir_all(path).expect("temporary index should be removed");
     }
 }

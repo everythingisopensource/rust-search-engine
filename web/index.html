@@ -137,6 +137,7 @@
       let currentPage = 1;
       let hasMore = false;
       let currentQuery = "";
+      let crawlToken = null;
 
       function showError(message) {
         status.textContent = message;
@@ -231,6 +232,22 @@
         return count;
       }
 
+      async function startCrawl() {
+        const headers = crawlToken ? { Authorization: `Bearer ${crawlToken}` } : {};
+        let response = await fetch("/api/crawl", { method: "POST", headers });
+        if (response.status === 401 && crawlToken === null) {
+          const token = window.prompt("Enter the administrator crawl token:");
+          if (!token) throw new Error("A crawl API token is required.");
+          crawlToken = token;
+          response = await fetch("/api/crawl", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${crawlToken}` },
+          });
+          if (response.status === 401) crawlToken = null;
+        }
+        return response;
+      }
+
       form.addEventListener("submit", (event) => {
         event.preventDefault();
         search(1);
@@ -242,7 +259,7 @@
         status.textContent = "Checking seed sites and their robots.txt rules…";
         document.querySelector("#crawl-details").textContent = "";
         try {
-          const response = await fetch("/api/crawl", { method: "POST" });
+          const response = await startCrawl();
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || "Crawl failed.");
           await refreshCount();
