@@ -2,21 +2,27 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-A small, self-hosted full-text search service written in Rust. Its inverted index, query parser, phrase matching, and BM25 ranking are implemented in this project, alongside an HTTP API and a browser-based demo interface.
+A self-hosted search service with a project-owned Rust inverted index, a seed-based web crawler, and a simple search interface.
 
 ## Features
 
-- Project-owned inverted index and BM25 relevance ranking
-- Query syntax for phrases, boolean operators, and field-scoped searches
-- Paginated JSON search API
-- Lightweight web interface with showcase records indexed automatically on first startup
-- Persistent showcase documents; the in-memory inverted index is built from them on startup
+- Inverted indexing, phrase and boolean queries, field filters, and BM25 ranking implemented in this project
+- Crawler for a small, editable list of seed URLs
+- Persistent crawled-page records in `data/crawled/documents.json`; the search index is built from these records at startup
+- Google/DDG-inspired, responsive search UI with crawl controls and paginated results
+- Crawl status, warnings, host restrictions, response-size limits, and a page cap
 
-This repository is an extensible starting point, not a web crawler or a distributed web-scale search service. Crawling, distributed indexing, production authentication, and operational hardening require additional components and are not included.
+This is a small, single-process search project, not a web-scale crawler or distributed search service.
 
-## Requirements
+## Crawler warning
 
-- Rust stable (edition 2024)
+Crawling sends HTTP requests to external websites. Only crawl sites you are permitted to access, and check their terms and policies. The crawler identifies itself as `RustSearchEngineBot`, checks each host's `robots.txt` before fetching pages, stays on the exact origin of each configured seed, waits at least one second between requests to the same origin, limits responses to 2 MiB, and fetches at most 20 pages per run. If a host's `robots.txt` cannot be fetched, that host is skipped for the run. These safeguards do not replace site-specific rules or permission.
+
+The seed file is [`crawler/seeds.txt`](crawler/seeds.txt). It contains real public documentation-site URLs, not bundled search results. The crawler extracts page titles and text when run; fetched pages are stored locally and used as the search corpus.
+
+The crawler is manually triggered from the UI or with `POST /api/crawl`. It does not crawl during startup. The robots policy follows the [Robots Exclusion Protocol (RFC 9309)](https://www.rfc-editor.org/rfc/rfc9309), using Google's open-source robots parser.
+
+The server binds to localhost by default. Do not expose it publicly without adding authentication and request rate limits, especially for the crawl endpoint.
 
 ## Run
 
@@ -24,24 +30,41 @@ This repository is an extensible starting point, not a web crawler or a distribu
 cargo run --release
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The first run creates `data/index/documents.json` and stores the bundled showcase records. Set `SEARCH_INDEX_DIR` to use another data directory and `SEARCH_BIND` to change the listening address.
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000), then select **Crawl seed sites** to fetch and index pages. Crawling is user-triggered; startup does not contact the seed sites. The index is persisted under `data/crawled/` and reloaded on restart.
+
+To crawl from a script:
+
+```sh
+curl -X POST http://127.0.0.1:3000/api/crawl
+```
+
+The health endpoint reports the indexed page count:
+
+```sh
+curl http://127.0.0.1:3000/api/health
+```
 
 ## Search API
 
 ```sh
-curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20search&page=1&per_page=10'
+curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20performance&page=1&per_page=10'
 ```
 
-`q` is required. `page` is one-based and defaults to `1`; `per_page` defaults to `10` and is limited to `50`. The project-owned query parser supports quoted phrases, `AND`/`OR`, parentheses, and field names such as `title:rust`. Adjacent terms are treated as `AND`. Searchable fields are `title`, `body`, and `category`.
+`q` is required. `page` is one-based and defaults to `1`; `per_page` defaults to `10` and is limited to `50`. Search supports quoted phrases, `AND`/`OR`, parentheses, and field-scoped terms such as `title:rust`. Adjacent terms are treated as `AND`. Searchable fields are `title`, `body`, and `category`.
 
-The response contains the query, current page, page size, total match count, whether another page exists, and the matching records with title, URL, category, excerpt, and relevance score. Invalid query syntax returns HTTP `400`.
+## Configuration
+
+- `SEARCH_BIND`: listening address; defaults to `127.0.0.1:3000`
+- `SEARCH_INDEX_DIR`: crawled-document storage directory; defaults to `data/crawled`
+- `CRAWL_SEEDS_FILE`: seed URL file; defaults to `crawler/seeds.txt`
 
 ## Project layout
 
 ```text
-src/             Rust HTTP server, query parser, inverted index, and ranking
-web/index.html   Static search interface
-data/index/      Generated showcase document store (not committed)
+src/                  Rust HTTP server, crawler, query parser, inverted index, and ranking
+web/index.html        Search interface
+crawler/seeds.txt     Initial URLs; edit to choose crawl sources
+data/crawled/         Persistent pages fetched by the crawler (local, not committed)
 ```
 
 ## Development
@@ -58,4 +81,4 @@ Bug reports and feature proposals can be opened as [GitHub issues](https://githu
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). The tokenizer, inverted-index construction, query parser, phrase matching, and BM25 ranking are implemented in this project. The service also uses third-party Rust crates for HTTP, serialization, and error handling; each crate retains its own license terms, which do not change this project's license.
+Project code is licensed under the [Apache License, Version 2.0](LICENSE). Third-party crates retain their own licenses; for example, the HTML parser crate is ISC-licensed, while other dependencies are MIT and/or Apache-2.0. These dependency licenses do not change the license of this project. Review and preserve their notices when redistributing.

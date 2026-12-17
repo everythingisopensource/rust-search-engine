@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::RwLock,
 };
 
 use anyhow::{Context, Result};
@@ -16,20 +17,22 @@ const FIELD_NAMES: [&str; 3] = ["title", "body", "category"];
 const DOCUMENTS_FILE: &str = "documents.json";
 
 pub struct SearchEngine {
-    index: SearchIndex,
+    index: RwLock<SearchIndex>,
+    documents_path: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct Document {
-    title: String,
-    url: String,
-    body: String,
-    category: String,
+pub struct IndexedDocument {
+    pub title: String,
+    pub url: String,
+    pub body: String,
+    pub category: String,
 }
 
 #[derive(Debug)]
 pub enum SearchError {
     InvalidQuery(String),
+    Internal(anyhow::Error),
 }
 
 #[derive(Debug, Serialize)]
@@ -52,7 +55,7 @@ pub struct SearchResult {
 }
 
 struct SearchIndex {
-    documents: Vec<Document>,
+    documents: Vec<IndexedDocument>,
     postings: HashMap<String, PostingList>,
     document_lengths: Vec<[usize; 3]>,
     average_lengths: [f64; 3],
@@ -140,17 +143,46 @@ impl SearchEngine {
             serde_json::from_slice(&contents)
                 .with_context(|| format!("could not parse {}", documents_path.display()))?
         } else {
-            let documents = showcase_documents();
+            let documents = Vec::new();
             save_documents(&documents_path, &documents)?;
             documents
         };
         Ok(Self {
-            index: SearchIndex::build(documents),
+            index: RwLock::new(SearchIndex::build(documents)),
+            documents_path,
         })
     }
 
-    pub fn document_count(&self) -> u64 {
-        self.index.documents.len() as u64
+    pub fn document_count(&self) -> Result<u64> {
+        let index = self
+            .index
+            .read()
+            .map_err(|_| anyhow::anyhow!("search index lock is poisoned"))?;
+        Ok(index.documents.len() as u64)
+    }
+
+    pub fn index_documents(&self, documents: Vec<IndexedDocument>) -> Result<()> {
+        let mut index = self
+            .index
+            .write()
+            .map_err(|_| anyhow::anyhow!("search index lock is poisoned"))?;
+        let mut all_documents = index.documents.clone();
+        let mut document_ids: HashMap<String, usize> = all_documents
+            .iter()
+            .enumerate()
+            .map(|(document_id, document)| (document.url.clone(), document_id))
+            .collect();
+        for document in documents {
+            if let Some(document_id) = document_ids.get(&document.url).copied() {
+                all_documents[document_id] = document;
+            } else {
+                document_ids.insert(document.url.clone(), all_documents.len());
+                all_documents.push(document);
+            }
+        }
+        save_documents(&self.documents_path, &all_documents)?;
+        *index = SearchIndex::build(all_documents);
+        Ok(())
     }
 
     pub fn search(
@@ -182,7 +214,11 @@ impl SearchEngine {
         }
 
         let query = QueryParser::parse(query_text).map_err(SearchError::InvalidQuery)?;
-        let mut matches = self.index.evaluate(&query);
+        let index = self
+            .index
+            .read()
+            .map_err(|_| SearchError::Internal(anyhow::anyhow!("search index lock is poisoned")))?;
+        let mut matches = index.evaluate(&query);
         let total_results = matches.len();
         let offset = page.saturating_sub(1).saturating_mul(per_page);
         let has_more = total_results > offset.saturating_add(per_page);
@@ -198,7 +234,7 @@ impl SearchEngine {
             .skip(offset)
             .take(per_page)
             .map(|(document_id, score)| {
-                let document = &self.index.documents[document_id];
+                let document = &index.documents[document_id];
                 SearchResult {
                     title: document.title.clone(),
                     url: document.url.clone(),
@@ -221,7 +257,7 @@ impl SearchEngine {
 }
 
 impl SearchIndex {
-    fn build(documents: Vec<Document>) -> Self {
+    fn build(documents: Vec<IndexedDocument>) -> Self {
         let mut postings: HashMap<String, PostingList> = HashMap::new();
         let mut document_lengths = Vec::with_capacity(documents.len());
         let mut total_lengths = [0usize; 3];
@@ -625,7 +661,7 @@ fn tokenize(text: &str) -> Vec<String> {
     terms
 }
 
-fn save_documents(path: &Path, documents: &[Document]) -> Result<()> {
+fn save_documents(path: &Path, documents: &[IndexedDocument]) -> Result<()> {
     let encoded = serde_json::to_vec_pretty(documents).context("could not encode documents")?;
     fs::write(path, encoded).with_context(|| format!("could not write {}", path.display()))
 }
@@ -657,91 +693,6 @@ fn excerpt(body: &str, query: &str) -> String {
     format!("{}…", excerpt[..end].trim())
 }
 
-fn showcase_documents() -> Vec<Document> {
-    [
-        (
-            "Building a Full-Text Search Index",
-            "https://example.com/guides/full-text-indexing",
-            "Search",
-            "A practical introduction to building a full-text index. Learn how tokenization, inverted indexes, and relevance ranking help search systems find useful documents quickly.",
-        ),
-        (
-            "Rust Performance Engineering",
-            "https://example.com/guides/rust-performance",
-            "Rust",
-            "Measure Rust programs before optimizing them. This guide covers profiling, allocation reduction, efficient data structures, and repeatable benchmarks for performance-sensitive services.",
-        ),
-        (
-            "Understanding BM25 Ranking",
-            "https://example.com/search/bm25-ranking",
-            "Search",
-            "BM25 ranks documents by balancing term frequency, document length, and how rare a search term is across the collection. It is a reliable baseline for text relevance.",
-        ),
-        (
-            "Designing a Search API",
-            "https://example.com/architecture/search-api",
-            "Architecture",
-            "A search API should validate queries, return stable result shapes, support bounded pagination, and report errors clearly. Keep indexing and HTTP concerns separated.",
-        ),
-        (
-            "Inverted Indexes Explained",
-            "https://example.com/search/inverted-indexes",
-            "Search",
-            "An inverted index maps each normalized token to the documents that contain it. Posting lists make text retrieval efficient without scanning every document for every query.",
-        ),
-        (
-            "Concurrency with Tokio",
-            "https://example.com/rust/tokio-concurrency",
-            "Rust",
-            "Tokio provides an asynchronous runtime for network services. Use bounded work, share immutable search readers, and keep blocking indexing tasks away from async request workers.",
-        ),
-        (
-            "Search Query Syntax",
-            "https://example.com/search/query-syntax",
-            "Search",
-            "Searchers can support phrase queries, boolean operators, and field-scoped terms. Clear syntax errors and query limits help users build valid searches safely.",
-        ),
-        (
-            "Pagination for Search Results",
-            "https://example.com/web/paginated-results",
-            "Web",
-            "Paginated search results should have a bounded page size, a stable sort order, and explicit metadata indicating whether more matches are available.",
-        ),
-        (
-            "Indexing Documents Incrementally",
-            "https://example.com/search/incremental-indexing",
-            "Search",
-            "Incremental indexing applies new and updated documents without rebuilding an entire collection. Commit boundaries determine when newly indexed documents become visible to searchers.",
-        ),
-        (
-            "Open Source Project Health",
-            "https://example.com/open-source/project-health",
-            "Open Source",
-            "A healthy open source project documents installation, usage, contribution workflows, supported features, licensing, and known limitations so that new contributors can get started.",
-        ),
-        (
-            "Faceted Search Interfaces",
-            "https://example.com/search/facets",
-            "Search",
-            "Facets summarize matching documents by attributes such as category or date. They help people narrow broad result sets while preserving relevant ranking.",
-        ),
-        (
-            "Benchmarking Search Latency",
-            "https://example.com/performance/search-benchmarks",
-            "Performance",
-            "Search benchmarks should use representative corpora and queries, report latency percentiles and throughput, and record hardware and configuration to make comparisons meaningful.",
-        ),
-    ]
-    .into_iter()
-    .map(|(title, url, category, body)| Document {
-        title: title.to_owned(),
-        url: url.to_owned(),
-        body: body.to_owned(),
-        category: category.to_owned(),
-    })
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,28 +715,76 @@ mod tests {
         ))
     }
 
+    fn test_documents() -> Vec<IndexedDocument> {
+        [
+            (
+                "Rust Performance",
+                "https://example.test/rust-performance",
+                "Rust",
+                "Rust performance search systems improve speed.",
+            ),
+            (
+                "Tokio Concurrency",
+                "https://example.test/tokio",
+                "Rust",
+                "Rust services use Tokio for concurrency.",
+            ),
+            (
+                "Understanding BM25 Ranking",
+                "https://example.test/bm25",
+                "Search",
+                "BM25 ranking improves search relevance.",
+            ),
+            (
+                "Search API Design",
+                "https://example.test/api",
+                "Web",
+                "Design a search API for useful results.",
+            ),
+        ]
+        .into_iter()
+        .map(|(title, url, category, body)| IndexedDocument {
+            title: title.to_owned(),
+            url: url.to_owned(),
+            category: category.to_owned(),
+            body: body.to_owned(),
+        })
+        .collect()
+    }
+
     #[test]
     fn custom_index_supports_search_ranking_phrases_and_pagination() {
         let path = temporary_index_path();
         let engine = SearchEngine::open(path.clone()).expect("index should open");
+        engine
+            .index_documents(test_documents())
+            .expect("documents should be indexed");
         let first_page = engine.search("search", 1, 2).expect("query should succeed");
         let second_page = engine.search("search", 2, 2).expect("query should succeed");
         let phrase = engine
             .search("\"BM25 ranking\"", 1, 10)
             .expect("phrase query should succeed");
 
-        assert_eq!(engine.document_count(), 12);
-        assert!(first_page.total_results > 2);
+        assert_eq!(
+            engine.document_count().expect("count should be available"),
+            4
+        );
+        assert_eq!(first_page.total_results, 3);
         assert!(first_page.has_more);
         assert_eq!(first_page.results.len(), 2);
-        assert!(!second_page.results.is_empty());
+        assert_eq!(second_page.results.len(), 1);
         assert_ne!(first_page.results[0].url, second_page.results[0].url);
         assert_eq!(phrase.total_results, 1);
         assert_eq!(phrase.results[0].title, "Understanding BM25 Ranking");
         drop(engine);
 
         let reopened = SearchEngine::open(path.clone()).expect("documents should reload");
-        assert_eq!(reopened.document_count(), 12);
+        assert_eq!(
+            reopened
+                .document_count()
+                .expect("count should be available"),
+            4
+        );
         fs::remove_dir_all(path).expect("temporary index should be removed");
     }
 
@@ -793,15 +792,15 @@ mod tests {
     fn custom_query_parser_supports_boolean_fielded_and_grouped_queries() {
         let path = temporary_index_path();
         let engine = SearchEngine::open(path.clone()).expect("index should open");
+        engine
+            .index_documents(test_documents())
+            .expect("documents should be indexed");
 
         let title_search = engine
             .search("title:rust", 1, 10)
             .expect("field query should succeed");
         assert_eq!(title_search.total_results, 1);
-        assert_eq!(
-            title_search.results[0].title,
-            "Rust Performance Engineering"
-        );
+        assert_eq!(title_search.results[0].title, "Rust Performance");
 
         let boolean = engine
             .search("rust AND (performance OR tokio)", 1, 10)
@@ -823,6 +822,9 @@ mod tests {
     fn rejects_empty_queries_and_invalid_page_sizes() {
         let path = temporary_index_path();
         let engine = SearchEngine::open(path.clone()).expect("index should open");
+        engine
+            .index_documents(test_documents())
+            .expect("documents should be indexed");
 
         assert!(matches!(
             engine.search("  ", 1, 10),

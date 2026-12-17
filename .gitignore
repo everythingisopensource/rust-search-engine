@@ -1,2 +1,5 @@
 /target/
-/data/
+/data/*
+!/data/crawled/
+/data/crawled/*.json
+!/data/crawled/.gitkeep

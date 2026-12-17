@@ -1,0 +1,4 @@
+# One public HTTP(S) URL per line. The crawler stays on each seed's exact origin.
+https://www.rust-lang.org/
+https://doc.rust-lang.org/book/
+https://tokio.rs/
