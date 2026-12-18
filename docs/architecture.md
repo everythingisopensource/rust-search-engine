@@ -10,9 +10,9 @@ This project uses familiar search-system stages as inspiration, while keeping it
 
 ## How this project applies those ideas
 
-The code separates URL discovery/fetching/parsing (`src/crawler.rs`), persistence and index construction (`src/search.rs`), and HTTP/UI routes (`src/main.rs`, `web/`). Crawling starts from the editable `crawler/seeds.txt`, discovers same-origin links and robots-declared sitemaps, and feeds parsed pages into the local document store. The index is rebuilt from that store when the process starts.
+The code separates URL discovery/fetching/parsing (`src/crawler.rs`), persistence and index construction (`src/search.rs`), and HTTP/UI routes (`src/main.rs`, `web/`). Crawling starts from the editable `crawler/seeds.txt`, discovers same-origin links and robots-declared sitemaps, and feeds parsed pages into the local document store. Its per-run queued-resource budget can be configured from 1 to 1,000. The index is rebuilt from that store when the process starts.
 
-Pages marked `noindex` are not indexed; `nofollow` links are not added to the crawl frontier; and an eligible same-origin canonical URL becomes the stored result URL. Per-host request spacing, bounded response size, crawl-page limits, robots checks, same-origin restrictions, and public-address validation limit the crawler's footprint.
+Pages marked `noindex` are not indexed; `nofollow` links are not added to the crawl frontier; and an eligible same-origin canonical URL becomes the stored result URL. Per-host request spacing, bounded response size, crawl-resource limits, robots checks, same-origin restrictions, and public-address validation limit the crawler's footprint. Search supports Boolean exclusion and host-scoped `site:` filters in addition to the basic query operators; URL tokens are indexed at a lower ranking weight than page content.
 
 This is deliberately not a distributed crawler, a complete RFC implementation beyond the robots parser's behavior, or a substitute for Google, Brave, or DuckDuckGo. It does not crawl the open web automatically, execute page JavaScript, process compressed or every other sitemap format, or provide the scale and ranking signals of commercial engines. The implementation is original and does not copy source code from the referenced projects.
 

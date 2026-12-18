@@ -78,7 +78,7 @@
           <span>Try</span>
           <button class="query-example" type="button" data-query='"rust search"'>a phrase</button>
           <span>or</span>
-          <button class="query-example" type="button" data-query="title:rust">a title filter</button>
+          <button class="query-example" type="button" data-query="site:rust-lang.org rust">a site filter</button>
           <span class="hint-divider">·</span>
           <kbd>/</kbd><span>to focus</span>
         </div>
@@ -156,8 +156,9 @@
             </div>
             <ul class="syntax-list">
               <li><code>"exact phrase"</code><span>Match a phrase</span></li>
-              <li><code>rust AND async</code><span>Require both terms</span></li>
-              <li><code>title:guide</code><span>Search a specific field</span></li>
+              <li><code>rust NOT tokio</code><span>Exclude a term</span></li>
+              <li><code>site:example.com</code><span>Limit to a site</span></li>
+              <li><code>title:guide · url:book</code><span>Search a specific field</span></li>
             </ul>
           </section>
 

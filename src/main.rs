@@ -21,6 +21,7 @@ struct AppState {
     search: Arc<SearchEngine>,
     crawl_lock: Arc<Mutex<()>>,
     crawl_authorization: Option<HeaderValue>,
+    crawl_max_resources: usize,
     seed_file: PathBuf,
 }
 
@@ -40,6 +41,7 @@ struct ErrorResponse {
 struct CrawlResponse {
     pages_indexed: usize,
     pages_skipped: usize,
+    resources_processed: usize,
     warnings: Vec<String>,
 }
 
@@ -51,6 +53,19 @@ async fn main() -> anyhow::Result<()> {
     let seed_file = env::var_os("CRAWL_SEEDS_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("crawler/seeds.txt"));
+    let crawl_max_resources = match env::var("CRAWL_MAX_RESOURCES") {
+        Ok(value) => value
+            .parse::<usize>()
+            .with_context(|| format!("CRAWL_MAX_RESOURCES must be an integer: {value}"))?,
+        Err(env::VarError::NotPresent) => crawler::DEFAULT_MAX_RESOURCES_PER_RUN,
+        Err(error) => return Err(error).context("CRAWL_MAX_RESOURCES is not valid Unicode"),
+    };
+    if !(1..=crawler::MAX_RESOURCES_PER_RUN).contains(&crawl_max_resources) {
+        anyhow::bail!(
+            "CRAWL_MAX_RESOURCES must be between 1 and {}",
+            crawler::MAX_RESOURCES_PER_RUN
+        );
+    }
     let bind_address: SocketAddr = env::var("SEARCH_BIND")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_owned())
         .parse()?;
@@ -77,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
             search,
             crawl_lock: Arc::new(Mutex::new(())),
             crawl_authorization,
+            crawl_max_resources,
             seed_file,
         });
 
@@ -204,17 +220,20 @@ async fn crawl_documents(
         .clone()
         .try_lock_owned()
         .map_err(|_| CrawlApiError::Busy)?;
-    let outcome = crawler::crawl(&state.seed_file)
+    let outcome = crawler::crawl(&state.seed_file, state.crawl_max_resources)
         .await
         .map_err(CrawlApiError::Internal)?;
     let pages_indexed = outcome.documents.len();
+    let pages_skipped = outcome.pages_skipped;
+    let resources_processed = outcome.resources_processed;
     state
         .search
         .index_documents(outcome.documents)
         .map_err(CrawlApiError::Internal)?;
     Ok(Json(CrawlResponse {
         pages_indexed,
-        pages_skipped: outcome.pages_skipped,
+        pages_skipped,
+        resources_processed,
         warnings: outcome.warnings,
     }))
 }

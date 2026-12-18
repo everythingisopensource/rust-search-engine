@@ -16,7 +16,8 @@ use crate::search::IndexedDocument;
 
 const USER_AGENT: &str =
     "RustSearchEngineBot/0.1 (+https://github.com/everythingisopensource/rust-search-engine)";
-const MAX_PAGES_PER_RUN: usize = 20;
+pub const DEFAULT_MAX_RESOURCES_PER_RUN: usize = 20;
+pub const MAX_RESOURCES_PER_RUN: usize = 1000;
 const MAX_SEEDS: usize = 20;
 const MAX_LINKS_PER_PAGE: usize = 100;
 const MAX_SITEMAPS_PER_HOST: usize = 10;
@@ -29,6 +30,7 @@ const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 pub struct CrawlOutcome {
     pub documents: Vec<IndexedDocument>,
     pub pages_skipped: usize,
+    pub resources_processed: usize,
     pub warnings: Vec<String>,
 }
 
@@ -64,7 +66,10 @@ impl RobotsParseHandler for RobotsMetadata {
     fn handle_unknown_action(&mut self, _line_num: u32, _action: &str, _value: &str) {}
 }
 
-pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
+pub async fn crawl(seed_file: &Path, max_resources: usize) -> Result<CrawlOutcome> {
+    if !(1..=MAX_RESOURCES_PER_RUN).contains(&max_resources) {
+        bail!("crawl resource limit must be between 1 and {MAX_RESOURCES_PER_RUN}");
+    }
     let seeds = read_seeds(seed_file)?;
     if seeds.is_empty() {
         bail!("No crawl seeds found in {}", seed_file.display());
@@ -109,11 +114,11 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
     let mut last_request: HashMap<String, Instant> = HashMap::new();
     let mut documents = Vec::new();
     let mut pages_skipped = 0;
-    let mut page_requests = 0;
+    let mut resources_processed = 0;
 
     while let Some((url, origin, kind)) = queue.pop_front() {
         queued.remove(url.as_str());
-        if page_requests >= MAX_PAGES_PER_RUN {
+        if resources_processed >= max_resources {
             break;
         }
         if !visited.insert(url.as_str().to_owned()) {
@@ -193,7 +198,7 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
             continue;
         }
 
-        page_requests += 1;
+        resources_processed += 1;
         match fetch_response(client, &url, &origin, Some(robots), &mut last_request).await {
             Ok(response) if response.status().is_success() => {
                 let final_url = response.url().clone();
@@ -251,7 +256,7 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
                             for link in extracted.links {
                                 let link_text = link.as_str().to_owned();
                                 if origin_key(&link).is_ok_and(|link_origin| link_origin == origin)
-                                    && queued.len() < MAX_PAGES_PER_RUN * MAX_LINKS_PER_PAGE
+                                    && queued.len() < MAX_RESOURCES_PER_RUN * MAX_LINKS_PER_PAGE
                                     && !visited.contains(&link_text)
                                     && queued.insert(link_text)
                                 {
@@ -280,6 +285,7 @@ pub async fn crawl(seed_file: &Path) -> Result<CrawlOutcome> {
     Ok(CrawlOutcome {
         documents,
         pages_skipped,
+        resources_processed,
         warnings,
     })
 }
@@ -293,7 +299,7 @@ fn queue_resource(
     kind: ResourceKind,
 ) {
     let url_text = url.as_str().to_owned();
-    if queued.len() < MAX_PAGES_PER_RUN * MAX_LINKS_PER_PAGE
+    if queued.len() < MAX_RESOURCES_PER_RUN * MAX_LINKS_PER_PAGE
         && !visited.contains(&url_text)
         && queued.insert(url_text)
     {
@@ -641,6 +647,26 @@ fn is_xml_content_type(content_type: &str) -> bool {
 mod tests {
     use super::*;
     use std::net::Ipv6Addr;
+
+    #[tokio::test]
+    async fn crawl_resource_limit_rejects_out_of_range_values() {
+        assert!(
+            crawl(Path::new("unused-seed-file"), 0)
+                .await
+                .err()
+                .expect("zero crawl limit should be rejected")
+                .to_string()
+                .contains("between 1 and")
+        );
+        assert!(
+            crawl(Path::new("unused-seed-file"), MAX_RESOURCES_PER_RUN + 1)
+                .await
+                .err()
+                .expect("oversized crawl limit should be rejected")
+                .to_string()
+                .contains("between 1 and")
+        );
+    }
 
     #[test]
     fn robots_rules_and_same_host_validation_are_respected() {

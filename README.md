@@ -62,7 +62,9 @@ curl http://127.0.0.1:3000/api/health
 curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20performance&page=1&per_page=10'
 ```
 
-`q` is required. `page` is one-based and defaults to `1`; `per_page` defaults to `10` and is limited to `50`. Search supports quoted phrases, `AND`/`OR`, parentheses, and field-scoped terms such as `title:rust`. Adjacent terms are treated as `AND`. Searchable fields are `title`, `body`, and `category`.
+`q` is required. `page` is one-based and defaults to `1`; `per_page` defaults to `10` and is limited to `50`. Search supports quoted phrases, `AND`/`OR`/`NOT`, parentheses, and field-scoped terms such as `title:rust`, `url:guide`, and `category:docs`. Adjacent terms are treated as `AND`. `site:example.com` limits matches to that host and its subdomains. BM25 ranking covers title, body, category, and URL terms, with title matches weighted higher; long results receive excerpts centered on matching terms.
+
+The crawl resource budget defaults to `20`. Set `CRAWL_MAX_RESOURCES` to a value from `1` to `1000` to configure the maximum page and sitemap fetches attempted per crawl run. The separate seed-host `robots.txt` check is also performed once per origin and is not included in this budget.
 
 ## Configuration
 
@@ -70,6 +72,7 @@ curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20performance&page=1&per_pag
 - `CRAWL_API_TOKEN`: bearer token for crawl requests; required with at least 32 visible ASCII characters when `SEARCH_BIND` is not loopback
 - `SEARCH_INDEX_DIR`: crawled-document storage directory; defaults to `data/crawled`
 - `CRAWL_SEEDS_FILE`: seed URL file; defaults to `crawler/seeds.txt`
+- `CRAWL_MAX_RESOURCES`: maximum queued page/sitemap resources per run; defaults to `20`, maximum `1000`
 
 ## Project layout
 

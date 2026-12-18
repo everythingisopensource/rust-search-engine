@@ -275,7 +275,7 @@ async function crawlIndex() {
     await refreshIndex();
     const warnings = Array.isArray(data.warnings) ? data.warnings : [];
     const summary =
-      `Crawl finished: ${data.pages_indexed} pages indexed, ${data.pages_skipped} skipped.`;
+      `Crawl finished: ${data.pages_indexed} pages indexed, ${data.pages_skipped} skipped; ${data.resources_processed} page or sitemap resources processed.`;
     showNotice(warnings.length ? `${summary} ${warnings.join(" ")}` : summary, warnings.length ? "warning" : "success");
     if (activeQuery) await search(activeQuery, 1, false);
   } catch (error) {

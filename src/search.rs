@@ -16,8 +16,8 @@ const MAX_PAGE_SIZE: usize = 50;
 const MAX_QUERY_LENGTH: usize = 512;
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
-const FIELD_WEIGHTS: [f64; 3] = [2.5, 1.0, 1.5];
-const FIELD_NAMES: [&str; 3] = ["title", "body", "category"];
+const FIELD_WEIGHTS: [f64; 4] = [2.5, 1.0, 1.5, 0.45];
+const FIELD_NAMES: [&str; 4] = ["title", "body", "category", "url"];
 const DOCUMENTS_FILE: &str = "documents.json";
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -63,19 +63,20 @@ pub struct SearchResult {
 struct SearchIndex {
     documents: Vec<IndexedDocument>,
     postings: HashMap<String, PostingList>,
-    document_lengths: Vec<[usize; 3]>,
-    average_lengths: [f64; 3],
+    site_documents: HashMap<String, Vec<usize>>,
+    document_lengths: Vec<[usize; 4]>,
+    average_lengths: [f64; 4],
 }
 
 #[derive(Default)]
 struct PostingList {
     entries: Vec<Posting>,
-    field_document_frequencies: [usize; 3],
+    field_document_frequencies: [usize; 4],
 }
 
 struct Posting {
     document_id: usize,
-    fields: [Option<Occurrence>; 3],
+    fields: [Option<Occurrence>; 4],
 }
 
 struct Occurrence {
@@ -87,6 +88,7 @@ enum Field {
     Title,
     Body,
     Category,
+    Url,
 }
 
 impl Field {
@@ -95,6 +97,7 @@ impl Field {
             Self::Title => 0,
             Self::Body => 1,
             Self::Category => 2,
+            Self::Url => 3,
         }
     }
 
@@ -103,6 +106,7 @@ impl Field {
             "title" => Some(Self::Title),
             "body" => Some(Self::Body),
             "category" => Some(Self::Category),
+            "url" => Some(Self::Url),
             _ => None,
         }
     }
@@ -114,10 +118,12 @@ enum Query {
         value: String,
         field: Option<Field>,
     },
+    Site(String),
     Phrase {
         terms: Vec<String>,
         field: Option<Field>,
     },
+    Not(Box<Query>),
     And(Box<Query>, Box<Query>),
     Or(Box<Query>, Box<Query>),
 }
@@ -127,6 +133,7 @@ enum Token {
     Word(String),
     Phrase(String),
     And,
+    Not,
     Or,
     LeftParen,
     RightParen,
@@ -255,7 +262,7 @@ impl SearchEngine {
                     title: document.title.clone(),
                     url: document.url.clone(),
                     category: document.category.clone(),
-                    excerpt: excerpt(&document.body, query_text),
+                    excerpt: excerpt(&document.body, &query_terms(&query)),
                     score: score as f32,
                 }
             })
@@ -275,13 +282,43 @@ impl SearchEngine {
 impl SearchIndex {
     fn build(documents: Vec<IndexedDocument>) -> Self {
         let mut postings: HashMap<String, PostingList> = HashMap::new();
+        let mut site_documents: HashMap<String, Vec<usize>> = HashMap::new();
         let mut document_lengths = Vec::with_capacity(documents.len());
-        let mut total_lengths = [0usize; 3];
+        let mut total_lengths = [0usize; 4];
 
         for (document_id, document) in documents.iter().enumerate() {
-            let fields = [&document.title, &document.body, &document.category];
-            let mut document_terms: HashMap<String, [Vec<usize>; 3]> = HashMap::new();
-            let mut lengths = [0usize; 3];
+            let parsed_url = url::Url::parse(&document.url).ok();
+            if let Some(host) = parsed_url.as_ref().and_then(url::Url::host_str) {
+                site_documents
+                    .entry(host.to_owned())
+                    .or_default()
+                    .push(document_id);
+                if matches!(
+                    parsed_url.as_ref().and_then(url::Url::host),
+                    Some(url::Host::Domain(_))
+                ) {
+                    let mut suffix = host;
+                    while let Some((_, parent)) = suffix.split_once('.') {
+                        site_documents
+                            .entry(parent.to_owned())
+                            .or_default()
+                            .push(document_id);
+                        suffix = parent;
+                    }
+                }
+            }
+            let url_text = parsed_url
+                .as_ref()
+                .map(|url| format!("{} {}", url.host_str().unwrap_or_default(), url.path()))
+                .unwrap_or_else(|| document.url.clone());
+            let fields = [
+                &document.title,
+                &document.body,
+                &document.category,
+                &url_text,
+            ];
+            let mut document_terms: HashMap<String, [Vec<usize>; 4]> = HashMap::new();
+            let mut lengths = [0usize; 4];
             for (field_id, text) in fields.into_iter().enumerate() {
                 for (position, term) in tokenize(text).into_iter().enumerate() {
                     document_terms
@@ -319,6 +356,7 @@ impl SearchIndex {
         Self {
             documents,
             postings,
+            site_documents,
             document_lengths,
             average_lengths,
         }
@@ -327,7 +365,17 @@ impl SearchIndex {
     fn evaluate(&self, query: &Query) -> HashMap<usize, f64> {
         match query {
             Query::Term { value, field } => self.evaluate_term(value, *field),
+            Query::Site(host) => self.evaluate_site(host),
             Query::Phrase { terms, field } => self.evaluate_phrase(terms, *field),
+            Query::Not(query) => {
+                let excluded = self.evaluate(query);
+                self.documents
+                    .iter()
+                    .enumerate()
+                    .filter(|(document_id, _)| !excluded.contains_key(document_id))
+                    .map(|(document_id, _)| (document_id, 0.0))
+                    .collect()
+            }
             Query::And(left, right) => {
                 let mut left_matches = self.evaluate(left);
                 let right_matches = self.evaluate(right);
@@ -349,6 +397,15 @@ impl SearchIndex {
                 matches
             }
         }
+    }
+
+    fn evaluate_site(&self, host: &str) -> HashMap<usize, f64> {
+        self.site_documents
+            .get(host)
+            .into_iter()
+            .flatten()
+            .map(|document_id| (*document_id, 0.0))
+            .collect()
     }
 
     fn evaluate_term(&self, term: &str, field: Option<Field>) -> HashMap<usize, f64> {
@@ -485,18 +542,27 @@ impl QueryParser {
     }
 
     fn parse_and(&mut self) -> std::result::Result<Query, String> {
-        let mut query = self.parse_primary()?;
+        let mut query = self.parse_not()?;
         loop {
             if self.peek() == Some(&Token::And) {
                 self.position += 1;
-                let right = self.parse_primary()?;
+                let right = self.parse_not()?;
                 query = Query::And(Box::new(query), Box::new(right));
             } else if self.starts_primary() {
-                let right = self.parse_primary()?;
+                let right = self.parse_not()?;
                 query = Query::And(Box::new(query), Box::new(right));
             } else {
                 return Ok(query);
             }
+        }
+    }
+
+    fn parse_not(&mut self) -> std::result::Result<Query, String> {
+        if self.peek() == Some(&Token::Not) {
+            self.position += 1;
+            Ok(Query::Not(Box::new(self.parse_not()?)))
+        } else {
+            self.parse_primary()
         }
     }
 
@@ -511,15 +577,16 @@ impl QueryParser {
             return Ok(query);
         }
 
-        let field = if let (Some(Token::Word(name)), Some(Token::Colon)) =
-            (self.peek(), self.tokens.get(self.position + 1))
-        {
-            let field = Field::parse(name)
-                .ok_or_else(|| format!("Unknown field '{name}'. Use title, body, or category."))?;
-            self.position += 2;
-            Some(field)
-        } else {
-            None
+        let field_name = match (
+            self.tokens.get(self.position),
+            self.tokens.get(self.position + 1),
+        ) {
+            (Some(Token::Word(name)), Some(Token::Colon)) => {
+                let name = name.to_ascii_lowercase();
+                self.position += 2;
+                Some(name)
+            }
+            _ => None,
         };
 
         let token = self
@@ -527,6 +594,30 @@ impl QueryParser {
             .get(self.position)
             .ok_or_else(|| "Expected a search term.".to_owned())?;
         self.position += 1;
+        if field_name.as_deref() == Some("site") {
+            let Token::Word(host) = token else {
+                return Err("site: expects a host name such as site:example.com.".to_owned());
+            };
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            if host.is_empty()
+                || host.contains('/')
+                || host.contains('@')
+                || host.contains(':')
+                || host.chars().any(char::is_whitespace)
+                || url::Host::parse(&host).is_err()
+            {
+                return Err("site: expects a valid host name such as site:example.com.".to_owned());
+            }
+            return Ok(Query::Site(host));
+        }
+        let field = field_name
+            .as_deref()
+            .map(|name| {
+                Field::parse(name).ok_or_else(|| {
+                    format!("Unknown field '{name}'. Use title, body, category, url, or site.")
+                })
+            })
+            .transpose()?;
         match token {
             Token::Word(value) => {
                 let terms = tokenize(value);
@@ -557,7 +648,7 @@ impl QueryParser {
     fn starts_primary(&self) -> bool {
         matches!(
             self.peek(),
-            Some(Token::Word(_) | Token::Phrase(_) | Token::LeftParen)
+            Some(Token::Word(_) | Token::Phrase(_) | Token::LeftParen | Token::Not)
         )
     }
 }
@@ -568,6 +659,7 @@ impl Token {
             Self::Word(_) => "word",
             Self::Phrase(_) => "phrase",
             Self::And => "AND",
+            Self::Not => "NOT",
             Self::Or => "OR",
             Self::LeftParen => "(",
             Self::RightParen => ")",
@@ -653,6 +745,7 @@ fn lex(input: &str) -> std::result::Result<Vec<Token>, String> {
                 match word.to_ascii_uppercase().as_str() {
                     "AND" => tokens.push(Token::And),
                     "OR" => tokens.push(Token::Or),
+                    "NOT" => tokens.push(Token::Not),
                     _ => tokens.push(Token::Word(word)),
                 }
             }
@@ -675,6 +768,20 @@ fn tokenize(text: &str) -> Vec<String> {
         terms.push(current);
     }
     terms
+}
+
+fn query_terms(query: &Query) -> Vec<String> {
+    match query {
+        Query::Term { value, .. } => vec![value.clone()],
+        Query::Site(_) => Vec::new(),
+        Query::Phrase { terms, .. } => terms.clone(),
+        Query::Not(_) => Vec::new(),
+        Query::And(left, right) | Query::Or(left, right) => {
+            let mut terms = query_terms(left);
+            terms.extend(query_terms(right));
+            terms
+        }
+    }
 }
 
 fn save_documents(path: &Path, documents: &[IndexedDocument]) -> Result<()> {
@@ -750,20 +857,18 @@ fn create_temporary_file(path: &Path) -> Result<(PathBuf, File)> {
     )
 }
 
-fn excerpt(body: &str, query: &str) -> String {
+fn excerpt(body: &str, query_terms: &[String]) -> String {
     let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
     if body.chars().count() <= 220 {
         return body;
     }
 
-    let query_term = tokenize(query).into_iter().next();
-    let start = query_term
-        .and_then(|term| {
-            body.to_lowercase()
-                .find(&term)
-                .map(|position| position.saturating_sub(60))
-        })
-        .unwrap_or(0);
+    let lower_body = body.to_lowercase();
+    let start = query_terms
+        .iter()
+        .filter_map(|term| lower_body.find(term))
+        .min()
+        .map_or(0, |position| position.saturating_sub(70));
     let excerpt = body
         .char_indices()
         .find(|(position, _)| *position >= start)
@@ -774,7 +879,9 @@ fn excerpt(body: &str, query: &str) -> String {
         .nth(220)
         .map(|(position, _)| position)
         .unwrap_or(excerpt.len());
-    format!("{}…", excerpt[..end].trim())
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < excerpt.len() { "…" } else { "" };
+    format!("{prefix}{}{suffix}", excerpt[..end].trim())
 }
 
 #[cfg(test)]
@@ -903,6 +1010,48 @@ mod tests {
     }
 
     #[test]
+    fn query_supports_exclusions_and_site_scope() {
+        let path = temporary_index_path();
+        let engine = SearchEngine::open(path.clone()).expect("index should open");
+        let mut documents = test_documents();
+        documents[0].url = "https://docs.example.test/rust".to_owned();
+        documents[1].url = "https://notexample.test/tokio".to_owned();
+        engine
+            .index_documents(documents)
+            .expect("documents should be indexed");
+
+        let excluded = engine
+            .search("rust NOT tokio", 1, 10)
+            .expect("exclusion query should succeed");
+        assert_eq!(excluded.total_results, 1);
+        assert_eq!(excluded.results[0].title, "Rust Performance");
+
+        let scoped = engine
+            .search("rust site:example.test", 1, 10)
+            .expect("site query should succeed");
+        assert_eq!(scoped.total_results, 1);
+        assert_eq!(scoped.results[0].url, "https://docs.example.test/rust");
+
+        let url_search = engine
+            .search("url:rust", 1, 10)
+            .expect("URL field query should succeed");
+        assert_eq!(url_search.total_results, 1);
+        assert_eq!(url_search.results[0].url, "https://docs.example.test/rust");
+
+        let negated = engine
+            .search("NOT rust", 1, 10)
+            .expect("negated query should succeed");
+        assert_eq!(negated.total_results, 2);
+
+        assert!(matches!(
+            engine.search("site:example.test:443 rust", 1, 10),
+            Err(SearchError::InvalidQuery(_))
+        ));
+        drop(engine);
+        fs::remove_dir_all(path).expect("temporary index should be removed");
+    }
+
+    #[test]
     fn rejects_empty_queries_and_invalid_page_sizes() {
         let path = temporary_index_path();
         let engine = SearchEngine::open(path.clone()).expect("index should open");
@@ -924,6 +1073,20 @@ mod tests {
         ));
 
         fs::remove_dir_all(path).expect("temporary index should be removed");
+    }
+
+    #[test]
+    fn long_result_excerpts_center_on_a_query_match() {
+        let body = format!(
+            "{}needle {}",
+            "opening text ".repeat(30),
+            "closing text ".repeat(30)
+        );
+        let result = excerpt(&body, &["needle".to_owned()]);
+        assert!(result.starts_with('…'));
+        let needle_position = result.find("needle").expect("excerpt should contain match");
+        assert!(needle_position > 30 && needle_position < 100);
+        assert!(result.ends_with('…'));
     }
 
     #[test]
