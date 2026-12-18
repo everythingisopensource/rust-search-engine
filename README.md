@@ -13,8 +13,9 @@ A self-hosted search service with a project-owned Rust inverted index, a seed-ba
 - Google/DDG-inspired, responsive search UI with crawl controls and paginated results
 - Atomic document-store updates and index rebuilds that leave queries available
 - Graceful shutdown on Ctrl-C/SIGTERM, crawl status, host restrictions, response-size limits, and a page cap
+- Optional read-only query fanout across configured, disjoint index shards
 
-This is a small, single-process search project, not a web-scale crawler or distributed search service.
+This is an experimental search project, not a web-scale crawler or production distributed search service. Its optional cluster mode is a small broadcast coordinator prototype, not a claim of billion-user or billion-document capacity.
 
 **Production warning:** this version is experimental, has no search API authentication or rate limiting, and loads its complete corpus and index into memory. Public binds require a crawl API token, but read [`WARNING.md`](WARNING.md) before deploying or crawling.
 
@@ -66,6 +67,20 @@ curl 'http://127.0.0.1:3000/api/search?q=rust%20AND%20performance&page=1&per_pag
 
 The crawl resource budget defaults to `20`. Set `CRAWL_MAX_RESOURCES` to a value from `1` to `1000` to configure the maximum page and sitemap fetches attempted per crawl run. The separate seed-host `robots.txt` check is also performed once per origin and is not included in this budget.
 
+## Experimental shard fanout
+
+Set `SEARCH_CLUSTER_SHARDS` to a comma-separated list of remote shard origins to make this node query its local index and those peers concurrently. Every node must contain a **disjoint** part of the corpus; this prototype broadcasts each query to every configured peer rather than routing by document key. Remote shards must use HTTPS except for loopback addresses, and every cluster node must share a `SEARCH_CLUSTER_TOKEN` of at least 32 visible ASCII characters. Configure that token on a node even if it has no peers, so it can authenticate incoming shard requests. The internal shard endpoint is separate from `/api/search`, so peer queries do not recursively fan out.
+
+Run a local three-node demo with two disjoint, synthetic sample corpora:
+
+```sh
+sh examples/cluster-demo/run.sh
+```
+
+The demo builds the release binary, runs two shard nodes and a coordinator on loopback ports `3100`-`3102`, prints health and federated results, and stops the processes when you press Ctrl-C. The sample documents are synthetic and live in separate JSON files, not Rust code.
+
+The coordinator supports up to 15 remote shards and the first 200 global results. It fails the whole request if a configured peer is unavailable or returns inconsistent data. Results are globally ordered after normalizing each shard's scores by its top score, so ranking is approximate and shard-local BM25 scores are not globally calibrated. There is no replication, write propagation, replica failover, membership discovery, or consistency protocol; crawling on one node does not update other nodes. See [`WARNING.md`](WARNING.md) before exposing any node.
+
 ## Configuration
 
 - `SEARCH_BIND`: listening address; defaults to `127.0.0.1:3000`
@@ -73,6 +88,8 @@ The crawl resource budget defaults to `20`. Set `CRAWL_MAX_RESOURCES` to a value
 - `SEARCH_INDEX_DIR`: crawled-document storage directory; defaults to `data/crawled`
 - `CRAWL_SEEDS_FILE`: seed URL file; defaults to `crawler/seeds.txt`
 - `CRAWL_MAX_RESOURCES`: maximum queued page/sitemap resources per run; defaults to `20`, maximum `1000`
+- `SEARCH_CLUSTER_SHARDS`: comma-separated HTTPS shard origins; HTTP is allowed for loopback-only local demos
+- `SEARCH_CLUSTER_TOKEN`: shared bearer token for cluster shard requests; required on coordinators and all nodes serving shard requests
 
 ## Project layout
 
@@ -81,6 +98,7 @@ src/                  Rust HTTP server, crawler, query parser, inverted index, a
 web/                  Search interface (HTML, CSS, and API-connected JavaScript)
 crawler/seeds.txt     Initial URLs; edit to choose crawl sources
 data/crawled/         Persistent pages fetched by the crawler (local, not committed)
+examples/cluster-demo/ Synthetic shard data and a local multi-node demo
 docs/architecture.md  Research notes, design decisions, and sources
 WARNING.md            Production, capacity, and crawler-use warnings
 ```

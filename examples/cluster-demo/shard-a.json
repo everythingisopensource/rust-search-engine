@@ -1,0 +1,8 @@
+[
+  {
+    "title": "Rust Ownership Basics",
+    "url": "https://demo.shard-a.invalid/rust-ownership",
+    "body": "A synthetic demo page about Rust ownership, borrowing, and memory safety.",
+    "category": "demo"
+  }
+]

@@ -41,7 +41,7 @@ pub enum SearchError {
     Internal(anyhow::Error),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct SearchResponse {
     pub query: String,
     pub page: usize,
@@ -51,7 +51,7 @@ pub struct SearchResponse {
     pub results: Vec<SearchResult>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SearchResult {
     pub title: String,
     pub url: String,

@@ -16,6 +16,12 @@ Pages marked `noindex` are not indexed; `nofollow` links are not added to the cr
 
 This is deliberately not a distributed crawler, a complete RFC implementation beyond the robots parser's behavior, or a substitute for Google, Brave, or DuckDuckGo. It does not crawl the open web automatically, execute page JavaScript, process compressed or every other sitemap format, or provide the scale and ranking signals of commercial engines. The implementation is original and does not copy source code from the referenced projects.
 
+## Experimental distributed-query prototype
+
+When `SEARCH_CLUSTER_SHARDS` is configured, a coordinator broadcasts each query to its local index and every listed peer's authenticated local-only shard endpoint. Each peer must have a disjoint corpus; the coordinator merges the returned results and paginates the combined first 200 results. The endpoint is separate from `/api/search` to prevent recursive coordinator fanout. `SEARCH_CLUSTER_TOKEN` is a shared bearer credential, and remote non-loopback origins must use HTTPS.
+
+This design is deliberately a query-fanout prototype, not a complete distributed search architecture. There is no document-key routing, replica, write/crawl replication, peer discovery, partition rebalancing, consistency protocol, failover, or cross-shard calibrated ranking. A missing or malformed peer response fails the query rather than returning a partial result set. Per-shard score normalization is only a rough way to merge local BM25 rankings; quality may vary with shard sizes and content. The local JSON store and index are still loaded fully into each process's memory.
+
 ## Sources
 
 - Apache Nutch project README: <https://github.com/apache/nutch/blob/master/README.md>

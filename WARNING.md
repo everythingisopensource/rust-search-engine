@@ -4,13 +4,15 @@ This repository is an experimental, open-source search-engine project. Its Apach
 
 ## Capacity and reliability
 
-The current engine loads the complete JSON document collection into memory and rebuilds an in-memory inverted index when it starts and after a crawl. Index updates rewrite the document store. The service is single-process and has no distributed shards, replicas, failover, incremental on-disk index, or tested capacity target. Large collections can use substantial memory, make startup and updates slow, or exhaust available resources. Thousands of visitors or billions of documents have not been tested or established as supported workloads.
+The current engine loads the complete JSON document collection into memory and rebuilds an in-memory inverted index when it starts and after a crawl. Index updates rewrite the document store. Its optional distributed-query mode is an experimental broadcast coordinator over manually configured, disjoint shard indexes. It has no replicas, failover, incremental on-disk index, peer discovery, or tested capacity target. Large collections can use substantial memory, make startup and updates slow, or exhaust available resources. Thousands of visitors or billions of documents have not been tested or established as supported workloads.
+
+Cluster mode sends every search query to every configured peer and only supports the first 200 merged results. It fails searches when any peer is unavailable, and its per-shard score normalization is not globally calibrated. All nodes must use a shared `SEARCH_CLUSTER_TOKEN`; use HTTPS for non-loopback peers because the token is a bearer credential. This does not provide replication or make crawling on one node visible on other nodes.
 
 Do not advertise or rely on this version as a general-purpose public search service. Before handling important traffic or data, measure it with representative corpora and load, add monitoring and backup/restore procedures, and independently review its security and operational behavior.
 
 ## Network exposure
 
-The server binds to `127.0.0.1` by default. A non-loopback bind requires a `CRAWL_API_TOKEN` of at least 32 visible ASCII characters, which protects the crawl endpoint; the search and health endpoints remain public and have no built-in rate limiting. **Do not expose it to a public or shared network without adding appropriate access controls, TLS, abuse monitoring, and resource quotas**, typically at a reverse proxy. Anyone able to reach the crawl endpoint with a valid token can request outbound fetches to the configured seed sites and consume your network and compute resources.
+The server binds to `127.0.0.1` by default. A non-loopback bind requires a `CRAWL_API_TOKEN` of at least 32 visible ASCII characters, which protects the crawl endpoint; the public search and health endpoints have no built-in rate limiting. The internal shard-search endpoint requires `SEARCH_CLUSTER_TOKEN`, but is not a replacement for network isolation and TLS. **Do not expose it to a public or shared network without adding appropriate access controls, TLS, abuse monitoring, and resource quotas**, typically at a reverse proxy. Anyone able to reach the crawl endpoint with a valid token can request outbound fetches to the configured seed sites and consume your network and compute resources.
 
 ## Crawling and indexed content
 
